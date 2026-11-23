@@ -68,7 +68,8 @@ spec:
             path: /livez
             port: frr-probe
           periodSeconds: 10
-          timeoutSeconds: 1
+          timeoutSeconds: 2
+          failureThreshold: 10
         volumeMounts:
         - name: frr-run
           mountPath: /var/run/frr
@@ -101,6 +102,7 @@ spec:
             port: cni-probe
           periodSeconds: 10
           timeoutSeconds: 1
+          failureThreshold: 10
         env:
         - name: POD_NAME
           valueFrom:
