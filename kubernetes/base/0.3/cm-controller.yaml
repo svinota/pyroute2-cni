@@ -21,8 +21,16 @@ spec:
     spec:
       serviceAccountName: pyroute2-cm-sa
       hostNetwork: true
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
       tolerations:
         - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: node.cloudprovider.kubernetes.io/uninitialized
           operator: Exists
           effect: NoSchedule
       containers:
