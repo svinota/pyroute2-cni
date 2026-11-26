@@ -59,5 +59,8 @@ data:
     prefixlen = 16
     system_vrf_type = l3vni
 
+    [network]
+    network_policy_enabled = true
+
     [logging]
     level = info

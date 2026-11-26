@@ -12,6 +12,9 @@ from pyroute2 import AsyncIPRoute, netns, process
 from pyroute2.common import uifname
 
 from pyroute2_cni.address_pool import AddressPool
+from pyroute2_cni.controllers.network_policy_controller import (
+    NetworkPolicyController,
+)
 from pyroute2_cni.crds.vrf_domain import parse_vrf_domain
 from pyroute2_cni.kubernetes import get_pod_tag
 from pyroute2_cni.managers.gateway_manager import GatewayManager
@@ -86,6 +89,13 @@ class Plugin(PluginProtocol):
         self.address_pool = address_pool
         self.is_control_plane = False
         self.on_frr_ready: Callable[[], None] | None = None
+        self.network_policy_controller = (
+            NetworkPolicyController(config, address_pool)
+            if config.getboolean(
+                'network', 'network_policy_enabled', fallback=False
+            )
+            else None
+        )
 
     @staticmethod
     def _node_peer_ip(node: Any) -> str | None:
@@ -112,6 +122,8 @@ class Plugin(PluginProtocol):
 
         pod_uid = get_pod_tag(request, 'uid')
         net_ns_fd = request.netns
+        if self.network_policy_controller is not None and not pod_uid:
+            raise CNIError(7, 'Pod UID is required for NetworkPolicy')
 
         bindings = self.address_pool.k8s_custom_api.list_cluster_custom_object(
             'cni.pyroute2.org', 'v1alpha1', 'vrfdomainbindings'
@@ -155,6 +167,11 @@ class Plugin(PluginProtocol):
         )
         veth_ipaddr = allocation.address.compressed
         bridge_ipaddr = allocation.gateway.compressed
+
+        if self.network_policy_controller is not None:
+            await self.network_policy_controller.reconcile(
+                required=(pod_uid, domain.vrf, veth_ipaddr)
+            )
 
         info = SegmentInfo(
             prefix=prefix,
@@ -240,6 +257,8 @@ class Plugin(PluginProtocol):
         except KeyError:
             # just ignore non existent addresses for now
             logging.error(f'pod_uid {pod_uid} not registered')
+        if self.network_policy_controller is not None:
+            await self.network_policy_controller.reconcile()
         try:
             await self.address_pool.gc_empty_blocks()
         except Exception as e:

@@ -21,13 +21,15 @@ def run_watch_loop(
     stop_event: threading.Event,
     initial_resource_version: str = '',
     refresh_resource_version: Callable[[], str] | None = None,
+    load_config: bool = True,
 ) -> None:
-    try:
-        k8s_config.load_incluster_config()  # type: ignore[attr-defined]
-    except Exception as e:
-        logging.error(f'error starting {watch_name} watch: {e}')
-        loop.call_soon_threadsafe(queue.put_nowait, None)
-        return
+    if load_config:
+        try:
+            k8s_config.load_incluster_config()  # type: ignore[attr-defined]
+        except Exception as e:
+            logging.error(f'error starting {watch_name} watch: {e}')
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+            return
 
     watcher = k8s_watch.Watch()
     resource_version = initial_resource_version

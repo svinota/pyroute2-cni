@@ -1,0 +1,238 @@
+from copy import deepcopy
+
+import pytest
+
+from pyroute2_cni.controllers.network_policy_controller import (
+    compile_policies,
+    matches,
+)
+
+
+@pytest.mark.parametrize(
+    'operator,labels,expected',
+    [
+        ('In', {'role': 'client'}, True),
+        ('In', {}, False),
+        ('NotIn', {}, True),
+        ('NotIn', {'role': 'client'}, False),
+        ('Exists', {}, False),
+        ('DoesNotExist', {}, True),
+    ],
+)
+def test_selector_expressions(operator, labels, expected):
+    assert (
+        matches(
+            {
+                'matchExpressions': [
+                    {'key': 'role', 'operator': operator, 'values': ['client']}
+                ]
+            },
+            labels,
+        )
+        is expected
+    )
+
+
+@pytest.fixture
+def inputs():
+    return {
+        'pods': {
+            'server': {
+                'metadata': {'namespace': 'backend', 'labels': {'app': 'web'}}
+            },
+            'client': {
+                'metadata': {
+                    'namespace': 'frontend',
+                    'labels': {'role': 'client'},
+                }
+            },
+            'foreign': {
+                'metadata': {
+                    'namespace': 'frontend',
+                    'labels': {'role': 'client'},
+                }
+            },
+        },
+        'namespaces': {
+            'frontend': {'metadata': {'labels': {'team': 'public'}}}
+        },
+        'allocations': {
+            'server': ('node-a', 42, '10.0.0.2'),
+            'client': ('node-b', 42, '10.0.0.3'),
+            'foreign': ('node-b', 43, '10.0.0.4'),
+            'unknown': ('node-a', 42, '10.0.0.5'),
+        },
+        'bridges': {42: 'l3br-42', 43: 'l3br-43'},
+        'node_name': 'node-a',
+    }
+
+
+@pytest.fixture
+def policy():
+    return {
+        'metadata': {
+            'namespace': 'backend',
+            'name': 'web',
+            'uid': '7b6c8e21-4a93-4f05-9d72-1e8b3c6a204f',
+        },
+        'spec': {
+            'podSelector': {'matchLabels': {'app': 'web'}},
+            'ingress': [
+                {
+                    'from': [
+                        {
+                            'namespaceSelector': {
+                                'matchLabels': {'team': 'public'}
+                            },
+                            'podSelector': {'matchLabels': {'role': 'client'}},
+                        }
+                    ],
+                    'ports': [{'port': 8080, 'endPort': 8081}],
+                }
+            ],
+        },
+    }
+
+
+def test_policy_chains_and_explicit_allow(inputs, policy):
+    state, warnings = compile_policies([], **inputs)
+    assert state['allow_unselected'] == (('l3br-42', '10.0.0.2'),)
+    assert ('l3br-42', '10.0.0.5') in state['sets']['managed']
+    assert not warnings
+
+    state, warnings = compile_policies([policy], **inputs)
+    chain = f'np_{policy["metadata"]["uid"]}'
+    assert state['sets'][f'{chain}_targets'] == (('l3br-42', '10.0.0.2'),)
+    assert state['sets'][f'{chain}_r0_p0'] == (('l3br-42', '10.0.0.3'),)
+    assert state['chains'][chain]['allow'] == (
+        (f'{chain}_r0_p0', 'tcp', 8080, 8081),
+    )
+    assert state['chains'][chain]['tail'] == 'return'
+    assert not state['allow_unselected']
+    assert not warnings
+
+    deny = deepcopy(policy)
+    deny['metadata']['name'] = 'default-deny'
+    deny['metadata']['uid'] = 'e42015c3-79b2-467a-8526-30fdeb981a64'
+    deny['spec']['ingress'] = []
+    deny_chain = f'np_{deny["metadata"]["uid"]}'
+    state, _ = compile_policies([deny, policy], **inputs)
+    assert (
+        state['sets'][f'{deny_chain}_targets']
+        == state['sets'][f'{chain}_targets']
+    )
+    assert not state['chains'][deny_chain]['allow']
+    assert state['chains'][chain]['allow']
+    assert not state['allow_unselected']
+    assert compile_policies([policy, deny], **inputs)[0] == state
+
+
+@pytest.mark.parametrize('policy_types', [['Ingress'], ['Egress']])
+def test_policy_names_stable_when_other_policy_changes(
+    inputs, policy, policy_types
+):
+    original, _ = compile_policies([policy], **inputs)
+    chain = f'np_{policy["metadata"]["uid"]}'
+    other = deepcopy(policy)
+    other['metadata']['name'] = 'aaa'
+    other['metadata']['uid'] = 'e42015c3-79b2-467a-8526-30fdeb981a64'
+    other['spec']['policyTypes'] = policy_types
+
+    combined, _ = compile_policies([other, policy], **inputs)
+    assert combined['chains'][chain] == original['chains'][chain]
+    for name, values in original['sets'].items():
+        assert combined['sets'][name] == values
+    assert compile_policies([policy, other], **inputs)[0] == combined
+    assert compile_policies([policy], **inputs)[0] == original
+
+
+def test_recreated_policy_uses_new_uid(inputs, policy):
+    original, _ = compile_policies([policy], **inputs)
+    chain = f'np_{policy["metadata"]["uid"]}'
+    policy['metadata']['uid'] = '32f8b640-25ce-4a97-b106-8e94d3c572af'
+    recreated, _ = compile_policies([policy], **inputs)
+    new_chain = f'np_{policy["metadata"]["uid"]}'
+
+    assert set(original['chains']) == {chain}
+    assert set(recreated['chains']) == {new_chain}
+    assert (
+        original['chains'][chain]['policy']
+        == recreated['chains'][new_chain]['policy']
+    )
+    assert set(recreated['sets']) == {
+        'managed',
+        f'{new_chain}_targets',
+        f'{new_chain}_r0_p0',
+    }
+
+
+def test_policy_uid_required(inputs, policy):
+    del policy['metadata']['uid']
+    with pytest.raises(KeyError, match='uid'):
+        compile_policies([policy], **inputs)
+
+
+@pytest.mark.parametrize(
+    'unsupported',
+    [
+        {'ports': [{'port': 'http'}]},
+        {'ports': [{'protocol': 'SCTP', 'port': 8080}]},
+        {'from': [{'ipBlock': {'cidr': '10.0.0.0/24'}}]},
+    ],
+)
+def test_unsupported_does_not_open_ingress(inputs, policy, unsupported):
+    policy['spec']['ingress'][0].update(unsupported)
+    state, warnings = compile_policies([policy], **inputs)
+    chain = f'np_{policy["metadata"]["uid"]}'
+    assert not state['chains'][chain]['allow']
+    assert not state['allow_unselected']
+    assert warnings
+
+
+@pytest.mark.parametrize(
+    'ports,expected',
+    [
+        (None, ((None, 'tcp', 0, 65535), (None, 'udp', 0, 65535))),
+        ([], ((None, 'tcp', 0, 65535), (None, 'udp', 0, 65535))),
+        ([{}], ((None, 'tcp', 0, 65535),)),
+        ([{'protocol': 'UDP'}], ((None, 'udp', 0, 65535),)),
+        ([{'port': 8080}], ((None, 'tcp', 8080, 8080),)),
+    ],
+)
+def test_port_defaults(inputs, policy, ports, expected):
+    rule = {} if ports is None else {'ports': ports}
+    policy['spec']['ingress'] = [rule]
+    state, _ = compile_policies([policy], **inputs)
+    chain = f'np_{policy["metadata"]["uid"]}'
+    assert state['chains'][chain]['allow'] == expected
+
+
+def test_egress_only_does_not_isolate_ingress(inputs, policy):
+    policy['spec']['policyTypes'] = ['Egress']
+    state, warnings = compile_policies([policy], **inputs)
+    assert not state['chains']
+    assert state['allow_unselected'] == (('l3br-42', '10.0.0.2'),)
+    assert any('egress' in message for message in warnings)
+
+
+def test_selector_namespace_scope_and_label_changes(inputs, policy):
+    chain = f'np_{policy["metadata"]["uid"]}'
+    peer = policy['spec']['ingress'][0]['from'][0]
+    del peer['namespaceSelector']
+    state, _ = compile_policies([policy], **inputs)
+    assert not state['sets'][f'{chain}_r0_p0']
+
+    inputs['pods']['client']['metadata']['namespace'] = 'backend'
+    state, _ = compile_policies([policy], **inputs)
+    assert state['sets'][f'{chain}_r0_p0'] == (('l3br-42', '10.0.0.3'),)
+
+    inputs['pods']['server']['metadata']['labels']['app'] = 'other'
+    state, _ = compile_policies([policy], **inputs)
+    assert not state['sets'][f'{chain}_targets']
+    assert state['allow_unselected'] == (('l3br-42', '10.0.0.2'),)
+
+
+def test_missing_local_vrf_is_not_treated_as_unmanaged(inputs):
+    del inputs['bridges'][42]
+    with pytest.raises(KeyError):
+        compile_policies([], **inputs)

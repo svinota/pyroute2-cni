@@ -477,6 +477,13 @@ async def main(config: ConfigParser) -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await readiness_wait_log_task
 
+    policy_tasks = []
+    if plugin.network_policy_controller is not None:
+        await plugin.network_policy_controller.reconcile()
+        policy_tasks.append(
+            asyncio.create_task(plugin.network_policy_controller.watch())
+        )
+
     logging.info(
         'all controllers ready; creating CNI API socket at path=%s',
         config['api']['socket_path_api'],
@@ -516,6 +523,7 @@ async def main(config: ConfigParser) -> None:
                     cniconfigselection_watch_task,
                     address_pool_gc_task,
                     vrf_periodic_task,
+                    *policy_tasks,
                 ],
                 signal_num,
             ),
@@ -529,8 +537,11 @@ async def main(config: ConfigParser) -> None:
             cniconfigselection_watch_task,
             address_pool_gc_task,
             vrf_periodic_task,
+            *policy_tasks,
         )
     finally:
+        for task in policy_tasks:
+            task.cancel()
         namespace_watch_task.cancel()
         vrf_domain_watch_task.cancel()
         vrfnodeconfig_watch_task.cancel()
@@ -554,6 +565,9 @@ async def main(config: ConfigParser) -> None:
             await address_pool_gc_task
         with contextlib.suppress(asyncio.CancelledError):
             await vrf_periodic_task
+        for task in policy_tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 def run():

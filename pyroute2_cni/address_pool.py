@@ -587,6 +587,18 @@ class AddressPool:
     ) -> AddressAllocation:
         logging.info(f'Starting allocation pod_uid={pod_uid}')
         async with self._alloc_lock:
+            # A failed ADD may already own an address in a full block.
+            if pod_uid and not is_gateway:
+                for block in self._own_block_items(network, vrf_table):
+                    existing = {
+                        uid: address
+                        for address, uid in block.allocations.items()
+                    }
+                    if pod_uid in existing:
+                        return AddressAllocation(
+                            IPv4Address(existing[pod_uid]),
+                            IPv4Address(existing['gateway']),
+                        )
             gateway: IPv4Address
             used_ips = self._node_used_ips(network, vrf_table)
             block = await self._acquire_block(

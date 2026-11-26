@@ -21,6 +21,7 @@ def config_set_defaults(config: ConfigParser) -> None:
     config['api'].setdefault('socket_path_api', '/var/run/pyroute2/api')
     config['api'].setdefault('socket_path_fd', '/var/run/pyroute2/fdpass')
     config['network'].setdefault('node_name', os.environ['NODE_NAME'])
+    config['network'].setdefault('network_policy_enabled', 'false')
     node_ip = get_node_ip(config['network']['node_name'])
     config['network'].setdefault('ipaddr', node_ip)
     config['logging'].setdefault('level', DEFAULT_LOG_LEVEL)
