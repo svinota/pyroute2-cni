@@ -1,9 +1,10 @@
-FROM python:3.12-alpine
+FROM python:3.12-trixie
 
 WORKDIR /pyroute2-cni
 
 # python modules
-RUN apk add git nftables
+RUN apt-get update
+RUN apt-get install -y git nftables
 COPY requirements.txt .
 COPY dist/* .
 RUN pip install --no-cache-dir -r requirements.txt
