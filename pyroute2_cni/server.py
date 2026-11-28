@@ -30,6 +30,7 @@ from pyroute2_cni.controllers.cniconfigselection_controller import (
     CNIConfigSelectionController,
 )
 from pyroute2_cni.controllers.namespace_controller import NamespaceController
+from pyroute2_cni.controllers.node_controller import NodeController
 from pyroute2_cni.controllers.vrf_controller import VRFController
 from pyroute2_cni.controllers.vrf_routing_policy_controller import (
     VRFRoutingPolicyController,
@@ -364,6 +365,7 @@ async def main(config: ConfigParser) -> None:
     registry: dict[str, CNIRequest] = {}
     ready = asyncio.Event()
     namespace_ready = asyncio.Event()
+    node_ready = asyncio.Event()
     vrf_ready = asyncio.Event()
     vrfnodeconfig_ready = asyncio.Event()
     vrfroutingpolicy_ready = asyncio.Event()
@@ -392,6 +394,7 @@ async def main(config: ConfigParser) -> None:
     namespace_watch_queue: asyncio.Queue[tuple[str, str] | None] = (
         asyncio.Queue()
     )
+    node_watch_queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
     vrf_domain_watch_queue: asyncio.Queue[tuple[str, Any] | None] = (
         asyncio.Queue()
     )
@@ -403,12 +406,16 @@ async def main(config: ConfigParser) -> None:
     )
     namespace_controller = NamespaceController(config)
     frr_manager = FRRManager('/pyroute2-cni/templates/frr.conf.tpl', config)
+    node_controller = NodeController(config, frr_manager)
     vrf_controller = VRFController(config, address_pool, frr_manager)
     vrfnodeconfig_controller = VRFNodeConfigController(config, frr_manager)
     vrfroutingpolicy_controller = VRFRoutingPolicyController(config)
     cniconfigselection_controller = CNIConfigSelectionController(config)
     namespace_watch_task = asyncio.create_task(
         namespace_controller.watch(namespace_watch_queue, namespace_ready)
+    )
+    node_watch_task = asyncio.create_task(
+        node_controller.watch(node_watch_queue, node_ready)
     )
     vrf_domain_watch_task = asyncio.create_task(
         vrf_controller.watch(vrf_domain_watch_queue, vrf_ready)
@@ -517,6 +524,7 @@ async def main(config: ConfigParser) -> None:
                 handle_signal,
                 [
                     namespace_watch_task,
+                    node_watch_task,
                     vrf_domain_watch_task,
                     vrfnodeconfig_watch_task,
                     vrfroutingpolicy_watch_task,
@@ -531,6 +539,7 @@ async def main(config: ConfigParser) -> None:
     try:
         await asyncio.gather(
             namespace_watch_task,
+            node_watch_task,
             vrf_domain_watch_task,
             vrfnodeconfig_watch_task,
             vrfroutingpolicy_watch_task,
@@ -543,6 +552,7 @@ async def main(config: ConfigParser) -> None:
         for task in policy_tasks:
             task.cancel()
         namespace_watch_task.cancel()
+        node_watch_task.cancel()
         vrf_domain_watch_task.cancel()
         vrfnodeconfig_watch_task.cancel()
         vrfroutingpolicy_watch_task.cancel()
@@ -553,6 +563,8 @@ async def main(config: ConfigParser) -> None:
         await readiness_server.wait_closed()
         with contextlib.suppress(asyncio.CancelledError):
             await namespace_watch_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await node_watch_task
         with contextlib.suppress(asyncio.CancelledError):
             await vrf_domain_watch_task
         with contextlib.suppress(asyncio.CancelledError):
