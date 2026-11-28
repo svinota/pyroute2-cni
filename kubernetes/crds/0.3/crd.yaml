@@ -487,3 +487,93 @@ spec:
                         format: date-time
       subresources:
         status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: cninodestatuses.cni.pyroute2.org
+spec:
+  group: cni.pyroute2.org
+  scope: Cluster
+  names:
+    plural: cninodestatuses
+    singular: cninodestatus
+    kind: CNINodeStatus
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: VRF
+          type: string
+          jsonPath: .status.conditions[?(@.type=="VRF")].reason
+        - name: FORWARDING
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Forwarding")].reason
+        - name: UPLINK
+          type: string
+          jsonPath: .status.summary.uplink
+        - name: SYSTEMVRF
+          type: string
+          jsonPath: .status.summary.systemVRF
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: "Last-known CNI observations for the Node named by metadata.name"
+          properties:
+            status:
+              type: object
+              properties:
+                summary:
+                  type: object
+                  properties:
+                    uplink:
+                      type: string
+                      minLength: 0
+                      maxLength: 16
+                      pattern: '^[A-Za-z]([A-Za-z0-9_.:-]*)?$'
+                    systemVRF:
+                      type: string
+                      minLength: 0
+                      maxLength: 16
+                      pattern: '^[A-Za-z]([A-Za-z0-9_.:-]*)?$'
+                conditions:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys:
+                    - type
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - status
+                      - reason
+                      - message
+                      - lastTransitionTime
+                    properties:
+                      type:
+                        type: string
+                        enum:
+                          - "VRF"
+                          - "Forwarding"
+                          - "Uplink"
+                          - "SystemVRF"
+                      status:
+                        type: string
+                        enum:
+                          - "True"
+                          - "False"
+                          - "Unknown"
+                      reason:
+                        type: string
+                        minLength: 1
+                        maxLength: 1024
+                        pattern: '^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$'
+                      message:
+                        type: string
+                        maxLength: 32768
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+      subresources:
+        status: {}

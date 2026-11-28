@@ -1,0 +1,630 @@
+import asyncio
+import errno
+import threading
+from configparser import ConfigParser
+from copy import deepcopy
+from dataclasses import replace
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, call
+
+import pytest
+from kubernetes.client import CustomObjectsApi
+from kubernetes.client.exceptions import ApiException
+from pyroute2 import NetlinkError
+
+from pyroute2_cni.controllers import base_crd_controller
+from pyroute2_cni.controllers import vrf_controller as vrf
+from pyroute2_cni.crds.vrf_domain import VRFDomain
+
+
+@pytest.fixture
+def rig(monkeypatch):
+    monkeypatch.setenv('NODE_NAME', 'node-1')
+    config = ConfigParser()
+    config.read_dict({'default': {'vrf': '42'}})
+    api = MagicMock(spec=CustomObjectsApi)
+    state = SimpleNamespace(
+        obj={'metadata': {'name': 'node-1', 'resourceVersion': '1'}}, api=api
+    )
+    main_thread = threading.get_ident()
+
+    def get(group, version, plural, name, *, _request_timeout):
+        assert threading.get_ident() != main_thread
+        assert (group, version, plural, name, _request_timeout) == (
+            'cni.pyroute2.org',
+            'v1alpha1',
+            'cninodestatuses',
+            'node-1',
+            5,
+        )
+        if state.obj is None:
+            raise ApiException(status=404)
+        return deepcopy(state.obj)
+
+    def create(group, version, plural, body, *, _request_timeout):
+        assert (group, version, plural, _request_timeout) == (
+            'cni.pyroute2.org',
+            'v1alpha1',
+            'cninodestatuses',
+            5,
+        )
+        assert body == {
+            'apiVersion': 'cni.pyroute2.org/v1alpha1',
+            'kind': 'CNINodeStatus',
+            'metadata': {'name': 'node-1'},
+        }
+        state.obj = deepcopy(body)
+        state.obj['metadata']['resourceVersion'] = '1'
+        return deepcopy(state.obj)
+
+    def patch(group, version, plural, name, body, *, _request_timeout):
+        assert (group, version, plural, name, _request_timeout) == (
+            'cni.pyroute2.org',
+            'v1alpha1',
+            'cninodestatuses',
+            'node-1',
+            5,
+        )
+        assert body['metadata'] == {
+            'resourceVersion': state.obj['metadata']['resourceVersion']
+        }
+        state.obj['status'] = deepcopy(body['status'])
+        state.obj['metadata']['resourceVersion'] = str(
+            int(state.obj['metadata']['resourceVersion']) + 1
+        )
+        return deepcopy(state.obj)
+
+    api.get_cluster_custom_object.side_effect = get
+    api.create_cluster_custom_object.side_effect = create
+    api.patch_cluster_custom_object_status.side_effect = patch
+    monkeypatch.setattr(
+        base_crd_controller, 'get_custom_objects_api', lambda: api
+    )
+    firewall = MagicMock()
+    firewall.setup_tables = AsyncMock()
+    firewall.ensure_vrf_firewall = AsyncMock()
+    firewall.remove_vrf_firewall = AsyncMock()
+    monkeypatch.setattr(vrf, 'FirewallManager', lambda config: firewall)
+    monkeypatch.setattr(vrf, 'GatewayManager', MagicMock())
+    pool = MagicMock()
+    pool.cleanup_domain = AsyncMock()
+    pool._node_block_items.return_value = []
+    frr = MagicMock()
+    frr.reload = AsyncMock()
+    frr.vrf_domain_items.return_value = {}
+    ipr = MagicMock()
+    ipr.ensure = AsyncMock(return_value=[{'index': 101}])
+    ipr.route = AsyncMock(return_value=[{'oif': 7, 'prefsrc': '192.0.2.7'}])
+    ipr.link = AsyncMock(return_value=[{'ifname': 'eth7'}])
+    constructor = MagicMock()
+    constructor.return_value.__aenter__.return_value = ipr
+    monkeypatch.setattr(vrf, 'AsyncIPRoute', constructor)
+    read = MagicMock(return_value='0\n')
+    monkeypatch.setattr(vrf.Path, 'read_text', read)
+    writer = MagicMock()
+    monkeypatch.setattr(vrf, 'set_sysctl', writer)
+    state.controller = vrf.VRFController(config, pool, frr)
+    state.config = config
+    state.firewall = firewall
+    state.pool = pool
+    state.frr = frr
+    state.ipr = ipr
+    state.read = read
+    state.writer = writer
+    return state
+
+
+@pytest.fixture
+def domain():
+    return VRFDomain('default', 42, 1042, '10.42.0.0', 16, 24, [])
+
+
+def condition(rig, kind):
+    return next(
+        item
+        for item in rig.obj['status']['conditions']
+        if item['type'] == kind
+    )
+
+
+def test_constructor_requires_node_name(rig, monkeypatch):
+    monkeypatch.delenv('NODE_NAME')
+    with pytest.raises(RuntimeError, match='node name is not set'):
+        vrf.VRFController(rig.config, rig.pool, rig.frr)
+
+
+def test_initial_conditions_are_unknown(rig):
+    assert rig.controller.node_name == 'node-1'
+    rig.api.get_cluster_custom_object.assert_not_called()
+    asyncio.run(rig.controller._publish_node_status())
+    assert [item['type'] for item in rig.obj['status']['conditions']] == [
+        'VRF',
+        'Forwarding',
+        'Uplink',
+        'SystemVRF',
+    ]
+    for item in rig.obj['status']['conditions']:
+        assert item['status'] == 'Unknown'
+        assert item['reason'] == 'Pending'
+        assert item['lastTransitionTime']
+    assert 'vrf-42' in condition(rig, 'SystemVRF')['message']
+
+
+def test_status_transitions_messages_and_noop(rig, monkeypatch):
+    clock = MagicMock()
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(vrf, 'datetime', clock)
+
+    async def run():
+        await rig.controller._publish_node_status(
+            'VRF', 'True', 'Supported', 'ok'
+        )
+        first = deepcopy(condition(rig, 'VRF'))
+        await rig.controller._publish_node_status(
+            'VRF', 'True', 'Supported', 'ok'
+        )
+        assert rig.api.patch_cluster_custom_object_status.call_count == 1
+        clock.now.return_value = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        await rig.controller._publish_node_status(
+            'VRF', 'True', 'Supported', 'new'
+        )
+        updated = condition(rig, 'VRF')
+        assert updated['lastTransitionTime'] == first['lastTransitionTime']
+        assert (updated['reason'], updated['message']) == ('Supported', 'new')
+        await rig.controller._publish_node_status(
+            'VRF', 'False', 'Unsupported'
+        )
+        assert condition(rig, 'VRF')['lastTransitionTime'] == (
+            clock.now.return_value.isoformat()
+        )
+        assert condition(rig, 'VRF')['status'] == 'False'
+        await rig.controller._publish_node_status()
+        assert rig.api.patch_cluster_custom_object_status.call_count == 3
+
+    asyncio.run(run())
+    assert rig.obj['metadata']['resourceVersion'] == '4'
+
+
+def test_status_message_is_bounded(rig):
+    asyncio.run(
+        rig.controller._publish_node_status('VRF', message='x' * 40000)
+    )
+    assert condition(rig, 'VRF')['message'] == 'x' * 32768
+
+
+def test_status_creates_and_recreates_deleted_object(rig):
+    rig.obj = None
+    asyncio.run(
+        rig.controller._publish_node_status('VRF', 'True', 'Supported')
+    )
+    assert condition(rig, 'VRF')['status'] == 'True'
+    rig.obj = None
+    asyncio.run(rig.controller._publish_node_status())
+    assert condition(rig, 'VRF')['status'] == 'True'
+    assert rig.api.create_cluster_custom_object.call_count == 2
+    assert rig.api.patch_cluster_custom_object_status.call_count == 2
+
+
+def test_status_create_conflict_refetches(rig):
+    rig.obj = None
+
+    def conflict(*args, **kwargs):
+        rig.obj = {'metadata': {'name': 'node-1', 'resourceVersion': '19'}}
+        raise ApiException(status=409)
+
+    rig.api.create_cluster_custom_object.side_effect = conflict
+    asyncio.run(
+        rig.controller._publish_node_status('Uplink', 'True', 'Discovered')
+    )
+    assert rig.api.get_cluster_custom_object.call_count == 2
+    assert condition(rig, 'Uplink')['status'] == 'True'
+    body = rig.api.patch_cluster_custom_object_status.call_args.args[4]
+    assert body['metadata']['resourceVersion'] == '19'
+
+
+@pytest.mark.parametrize(
+    'method,status',
+    [
+        ('get_cluster_custom_object', 403),
+        ('create_cluster_custom_object', 500),
+        ('patch_cluster_custom_object_status', 500),
+        ('patch_cluster_custom_object_status', 409),
+    ],
+)
+def test_publication_errors_are_nonfatal_and_retried(
+    rig, caplog, method, status
+):
+    if method == 'create_cluster_custom_object':
+        rig.obj = None
+    operation = getattr(rig.api, method)
+    original = operation.side_effect
+    operation.side_effect = ApiException(status=status)
+    asyncio.run(
+        rig.controller._publish_node_status('VRF', 'True', 'Supported')
+    )
+    assert rig.controller._node_conditions['VRF']['status'] == 'True'
+    assert 'failed to publish CNINodeStatus node=node-1' in caplog.text
+    operation.side_effect = original
+    asyncio.run(rig.controller._publish_node_status())
+    assert condition(rig, 'VRF')['status'] == 'True'
+    assert operation.call_count == 2
+
+
+@pytest.mark.parametrize(
+    'value,error,status,reason',
+    [
+        ('1\n', None, 'True', 'Enabled'),
+        ('0\n', None, 'False', 'Disabled'),
+        ('2\n', None, 'Unknown', 'ReadFailed'),
+        ('bad', None, 'Unknown', 'ReadFailed'),
+        ('', PermissionError('denied'), 'Unknown', 'ReadFailed'),
+        ('', FileNotFoundError('missing'), 'Unknown', 'ReadFailed'),
+    ],
+)
+def test_forwarding_is_observed_without_setting(
+    rig, value, error, status, reason
+):
+    rig.read.return_value = value
+    rig.read.side_effect = error
+    asyncio.run(rig.controller._refresh_node_status(uplink=False))
+    observed = condition(rig, 'Forwarding')
+    assert (observed['status'], observed['reason']) == (status, reason)
+    assert observed['message']
+    rig.read.assert_called_once_with()
+    rig.writer.assert_not_called()
+    rig.ipr.route.assert_not_awaited()
+
+
+@pytest.mark.parametrize('source', ['192.0.2.7', None])
+def test_uplink_returns_values_and_publishes(rig, source):
+    rig.ipr.route.return_value = [{'oif': 7, 'prefsrc': source}]
+    expected_source = source or '127.0.0.1'
+    assert asyncio.run(rig.controller._discover_host_if()) == (
+        7,
+        'eth7',
+        expected_source,
+    )
+    rig.ipr.route.assert_awaited_once_with('get', dst='1.1.1.1')
+    rig.ipr.link.assert_awaited_once_with('get', index=7)
+    observed = condition(rig, 'Uplink')
+    assert (observed['status'], observed['reason']) == ('True', 'Discovered')
+    assert observed['message'] == (
+        'Route to 1.1.1.1 uses interface=eth7 '
+        f'ifindex=7 source={expected_source}'
+    )
+    assert (
+        rig.controller.host_link,
+        rig.controller.host_ifname,
+        rig.controller.host_src,
+    ) == (0, '', '')
+
+
+@pytest.mark.parametrize(
+    'routes,links,error,status,reason',
+    [
+        ([], [], None, 'False', 'NotFound'),
+        ([{}], [], None, 'False', 'NotFound'),
+        ([{'oif': 7}], [], None, 'False', 'NotFound'),
+        ([{'oif': 7}], [{}], None, 'False', 'NotFound'),
+        ([], [], NetlinkError(errno.ENETUNREACH), 'False', 'NotFound'),
+        ([], [], NetlinkError(errno.EPERM), 'Unknown', 'DiscoveryFailed'),
+        ([], [], PermissionError('denied'), 'Unknown', 'DiscoveryFailed'),
+    ],
+)
+def test_uplink_absence_and_observation_errors(
+    rig, routes, links, error, status, reason
+):
+    rig.ipr.route.return_value = routes
+    rig.ipr.route.side_effect = error
+    rig.ipr.link.return_value = links
+    with pytest.raises(type(error) if error else LookupError) as raised:
+        asyncio.run(rig.controller._discover_host_if())
+    if error:
+        assert raised.value is error
+    observed = condition(rig, 'Uplink')
+    assert (observed['status'], observed['reason']) == (status, reason)
+    assert 'Route to 1.1.1.1:' in observed['message']
+
+
+@pytest.mark.parametrize('succeeds', [True, False])
+def test_host_discovery_retries_and_updates_cache_only_on_success(
+    rig, monkeypatch, succeeds
+):
+    error = NetlinkError(errno.ENETUNREACH)
+    rig.ipr.route.side_effect = [
+        error,
+        [{'oif': 7, 'prefsrc': '192.0.2.7'}] if succeeds else error,
+    ]
+    sleep = AsyncMock()
+    monkeypatch.setattr(vrf.asyncio, 'sleep', sleep)
+    rig.controller.host_link = 3
+    rig.controller.host_ifname = 'cached'
+    rig.controller.host_src = '192.0.2.3'
+    if succeeds:
+        asyncio.run(rig.controller._discover_host_if_with_retry(2, 0.25))
+        expected = (7, 'eth7', '192.0.2.7')
+    else:
+        with pytest.raises(
+            RuntimeError, match='host discovery failed after retries'
+        ) as raised:
+            asyncio.run(rig.controller._discover_host_if_with_retry(2, 0.25))
+        assert raised.value.__cause__ is error
+        expected = (3, 'cached', '192.0.2.3')
+    assert (
+        rig.controller.host_link,
+        rig.controller.host_ifname,
+        rig.controller.host_src,
+    ) == expected
+    assert rig.ipr.route.await_count == 2
+    sleep.assert_awaited_once_with(0.25)
+    assert condition(rig, 'Uplink')['status'] == (
+        'True' if succeeds else 'False'
+    )
+
+
+def test_resync_probes_vrf_once_and_does_not_enable_forwarding(rig):
+    asyncio.run(rig.controller.resync())
+    assert rig.ipr.ensure.await_args_list == [
+        call(
+            rig.ipr.link, present=True, ifname='vrf-1', kind='vrf', vrf_table=1
+        ),
+        call(rig.ipr.link, present=False, index=101),
+    ]
+    assert condition(rig, 'VRF')['status'] == 'True'
+    assert condition(rig, 'VRF')['reason'] == 'Supported'
+    assert condition(rig, 'Forwarding')['status'] == 'False'
+    assert condition(rig, 'SystemVRF')['status'] == 'False'
+    assert condition(rig, 'SystemVRF')['reason'] == 'WaitingForDomain'
+    assert 'vrf-42' in condition(rig, 'SystemVRF')['message']
+    rig.writer.assert_called_once_with(
+        {
+            'net.ipv4.conf.all.rp_filter': 0,
+            'net.vrf.strict_mode': 1,
+            'net.ipv4.tcp_l3mdev_accept': 1,
+            'net.ipv4.udp_l3mdev_accept': 1,
+        }
+    )
+    first = rig.api.patch_cluster_custom_object_status.call_args_list[0].args[
+        4
+    ]
+    assert all(
+        item['status'] == 'Unknown' for item in first['status']['conditions']
+    )
+
+
+@pytest.mark.parametrize(
+    'code,status,reason',
+    [
+        (errno.EOPNOTSUPP, 'False', 'Unsupported'),
+        (errno.EPERM, 'Unknown', 'ProbeFailed'),
+    ],
+)
+def test_resync_probe_failure_preserves_exception(rig, code, status, reason):
+    error = NetlinkError(code)
+
+    async def fail(*args, **kwargs):
+        assert condition(rig, 'VRF')['status'] == 'Unknown'
+        raise error
+
+    rig.ipr.ensure.side_effect = fail
+    with pytest.raises(NetlinkError) as raised:
+        asyncio.run(rig.controller.resync())
+    assert raised.value is error
+    assert rig.ipr.ensure.await_count == 1
+    observed = condition(rig, 'VRF')
+    assert (observed['status'], observed['reason']) == (status, reason)
+    assert str(error) in observed['message']
+    assert condition(rig, 'SystemVRF')['reason'] == 'StartupFailed'
+    rig.writer.assert_not_called()
+
+
+def test_system_vrf_true_only_after_default_ensure_finishes(rig, domain):
+    async def firewall_done(current):
+        assert current is domain
+        assert condition(rig, 'SystemVRF')['status'] == 'Unknown'
+        assert condition(rig, 'SystemVRF')['reason'] == 'Reconciling'
+
+    rig.firewall.ensure_vrf_firewall.side_effect = firewall_done
+    asyncio.run(rig.controller.ensure(domain))
+    observed = condition(rig, 'SystemVRF')
+    assert (observed['status'], observed['reason']) == ('True', 'Reconciled')
+    assert 'interface=vrf-42 table=1042' in observed['message']
+    rig.ipr.ensure.assert_awaited_once_with(
+        rig.ipr.link,
+        present=True,
+        ifname='vrf-42',
+        kind='vrf',
+        vrf_table=1042,
+        state='up',
+    )
+
+
+@pytest.mark.parametrize('failure', [False, True])
+def test_repeated_default_ensure_keeps_condition_and_transition_time(
+    rig, domain, failure
+):
+    async def run():
+        if failure:
+            rig.firewall.ensure_vrf_firewall.side_effect = RuntimeError(
+                'failed'
+            )
+            with pytest.raises(RuntimeError, match='failed'):
+                await rig.controller.ensure(domain)
+        else:
+            await rig.controller.ensure(domain)
+        before = deepcopy(condition(rig, 'SystemVRF'))
+        rig.api.patch_cluster_custom_object_status.reset_mock()
+        if failure:
+            with pytest.raises(RuntimeError, match='failed'):
+                await rig.controller.ensure(domain)
+        else:
+            await rig.controller.ensure(domain)
+        assert condition(rig, 'SystemVRF') == before
+        rig.api.patch_cluster_custom_object_status.assert_not_called()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('api_status', [403, None])
+@pytest.mark.parametrize('network_failure', [False, True])
+def test_reporting_failures_preserve_networking_outcome(
+    rig, domain, api_status, network_failure
+):
+    rig.api.get_cluster_custom_object.side_effect = (
+        ApiException(status=api_status)
+        if api_status is not None
+        else TimeoutError('status request timed out')
+    )
+    error = RuntimeError('networking failed')
+    if network_failure:
+        rig.firewall.ensure_vrf_firewall.side_effect = error
+        with pytest.raises(RuntimeError) as raised:
+            asyncio.run(rig.controller.ensure(domain))
+        assert raised.value is error
+    else:
+        asyncio.run(rig.controller.ensure(domain))
+    rig.firewall.ensure_vrf_firewall.assert_awaited_once_with(domain)
+    assert rig.controller._node_conditions['SystemVRF']['status'] == (
+        'False' if network_failure else 'True'
+    )
+
+
+@pytest.mark.parametrize('stage', ['vrf', 'firewall'])
+def test_default_ensure_failure_publishes_false_and_propagates(
+    rig, domain, stage
+):
+    error = RuntimeError(f'{stage} failed')
+    if stage == 'vrf':
+        rig.ipr.ensure.side_effect = error
+    else:
+        rig.firewall.ensure_vrf_firewall.side_effect = error
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(rig.controller.ensure(domain))
+    assert raised.value is error
+    observed = condition(rig, 'SystemVRF')
+    assert (observed['status'], observed['reason']) == (
+        'False',
+        'ReconcileFailed',
+    )
+    assert str(error) in observed['message']
+
+
+def test_resync_other_domain_failure_does_not_erase_system_vrf_true(
+    rig, domain
+):
+    other = replace(domain, name='other', vrf=43, table=1043)
+    rig.frr.vrf_domain_items.return_value = {43: other, 42: domain}
+    error = RuntimeError('other domain failed')
+    rig.firewall.ensure_vrf_firewall.side_effect = [None, error]
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(rig.controller.resync())
+    assert raised.value is error
+    assert rig.firewall.ensure_vrf_firewall.await_args_list == [
+        call(domain),
+        call(other),
+    ]
+    assert condition(rig, 'SystemVRF')['status'] == 'True'
+    assert condition(rig, 'SystemVRF')['reason'] == 'Reconciled'
+
+
+def test_resync_invalid_default_network(rig, domain):
+    rig.frr.vrf_domain_items.return_value = {42: replace(domain, prefix=None)}
+    asyncio.run(rig.controller.resync())
+    assert condition(rig, 'SystemVRF')['status'] == 'False'
+    assert condition(rig, 'SystemVRF')['reason'] == 'InvalidConfiguration'
+    rig.firewall.ensure_vrf_firewall.assert_not_awaited()
+
+
+@pytest.mark.parametrize('deleting_event', [True, False])
+def test_default_deletion_updates_system_status(rig, domain, deleting_event):
+    asyncio.run(rig.controller.ensure(domain))
+    if deleting_event:
+        domain = replace(domain, deletion_timestamp='2026-01-01T00:00:00Z')
+        asyncio.run(rig.controller.ensure(domain))
+        reason = 'Deleting'
+    else:
+        asyncio.run(rig.controller.remove(domain))
+        rig.firewall.remove_vrf_firewall.assert_awaited_once_with(domain)
+        reason = 'WaitingForDomain'
+    rig.pool.cleanup_domain.assert_awaited_once_with(domain)
+    assert condition(rig, 'SystemVRF')['status'] == 'False'
+    assert condition(rig, 'SystemVRF')['reason'] == reason
+
+
+@pytest.mark.parametrize('missing_default', [True, False])
+def test_periodic_refresh_preserves_counts_and_cached_networking(
+    rig, domain, monkeypatch, missing_default
+):
+    other = replace(domain, name='other', vrf=43)
+    broken = replace(domain, name='broken', vrf=44)
+    domains = {43: other, 44: broken}
+    asyncio.run(rig.controller.ensure(domain))
+    if not missing_default:
+        domains[42] = domain
+    rig.frr.vrf_domain_items.return_value = domains
+    rig.firewall.ensure_vrf_firewall.reset_mock()
+    rig.firewall.ensure_vrf_firewall.side_effect = [
+        None,
+        RuntimeError('firewall failed'),
+    ] + ([] if missing_default else [None])
+    rig.ipr.ensure.reset_mock()
+    ensure = AsyncMock()
+    monkeypatch.setattr(rig.controller, 'ensure', ensure)
+    rig.controller.host_link = 3
+    rig.controller.host_ifname = 'cached'
+    rig.controller.host_src = '192.0.2.3'
+    assert asyncio.run(rig.controller.reconcile_firewall()) == (
+        1 if missing_default else 2
+    )
+    assert rig.firewall.ensure_vrf_firewall.await_count == len(domains)
+    assert condition(rig, 'Forwarding')['status'] == 'False'
+    assert condition(rig, 'Uplink')['status'] == 'True'
+    assert condition(rig, 'SystemVRF')['status'] == (
+        'False' if missing_default else 'True'
+    )
+    if missing_default:
+        assert condition(rig, 'SystemVRF')['reason'] == 'WaitingForDomain'
+    assert (
+        rig.controller.host_link,
+        rig.controller.host_ifname,
+        rig.controller.host_src,
+    ) == (3, 'cached', '192.0.2.3')
+    ensure.assert_not_awaited()
+    rig.ipr.ensure.assert_not_awaited()
+    rig.firewall.setup_tables.assert_not_awaited()
+    rig.writer.assert_not_called()
+
+
+def test_periodic_uplink_error_is_nonfatal(rig):
+    rig.ipr.route.side_effect = NetlinkError(errno.EPERM)
+    assert asyncio.run(rig.controller.reconcile_firewall()) == 0
+    assert condition(rig, 'Uplink')['status'] == 'Unknown'
+    assert condition(rig, 'Forwarding')['status'] == 'False'
+
+
+@pytest.mark.parametrize('stage', ['firewall', 'sysctl', 'domains'])
+def test_startup_failure_diagnostics_preserve_completed_observations(
+    rig, stage
+):
+    error = RuntimeError(f'{stage} startup failed')
+    if stage == 'firewall':
+        rig.firewall.setup_tables.side_effect = error
+    elif stage == 'sysctl':
+        rig.writer.side_effect = error
+    else:
+        rig.frr.vrf_domain_items.side_effect = error
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(rig.controller.resync())
+    assert raised.value is error
+    observed = condition(rig, 'SystemVRF')
+    assert (observed['status'], observed['reason']) == (
+        'Unknown',
+        'StartupFailed',
+    )
+    assert 'vrf-42' in observed['message']
+    assert str(error) in observed['message']
+    assert condition(rig, 'Forwarding')['status'] == 'False'
+    expected = 'Unknown' if stage == 'firewall' else 'True'
+    assert condition(rig, 'VRF')['status'] == expected
+    assert condition(rig, 'Uplink')['status'] == expected
