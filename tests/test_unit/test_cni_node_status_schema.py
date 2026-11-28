@@ -45,7 +45,10 @@ def test_cni_node_status_conditions(crds):
     ]['openAPIV3Schema']
     status = schema['properties']['status']
     assert status['type'] == 'object'
-    assert set(status['properties']) == {'conditions'}
+    assert set(status['properties']) == {'summary', 'conditions'}
+    summary = status['properties']['summary']
+    assert summary['type'] == 'object'
+    assert set(summary['properties']) == {'uplink', 'systemVRF'}
     conditions = status['properties']['conditions']
     assert conditions['type'] == 'array'
     assert conditions['x-kubernetes-list-type'] == 'map'

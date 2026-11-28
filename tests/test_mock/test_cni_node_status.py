@@ -193,6 +193,44 @@ def test_status_message_is_bounded(rig):
     assert condition(rig, 'VRF')['message'] == 'x' * 32768
 
 
+def test_status_summary_change_is_published(rig):
+    async def run():
+        await rig.controller._publish_node_status()
+        before = deepcopy(rig.obj['status']['conditions'])
+        rig.controller._node_summary = replace(
+            rig.controller._node_summary, uplink='eth7', system_vrf='vrf-42'
+        )
+        await rig.controller._publish_node_status()
+        assert rig.api.patch_cluster_custom_object_status.call_count == 2
+        assert rig.obj['status']['summary'] == {
+            'uplink': 'eth7',
+            'systemVRF': 'vrf-42',
+        }
+        assert rig.obj['status']['conditions'] == before
+        await rig.controller._publish_node_status()
+        assert rig.api.patch_cluster_custom_object_status.call_count == 2
+
+    asyncio.run(run())
+
+
+def test_status_reason_change_preserves_transition_time(rig, monkeypatch):
+    clock = MagicMock()
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(vrf, 'datetime', clock)
+
+    async def run():
+        await rig.controller._publish_node_status('VRF', reason='Pending')
+        before = deepcopy(condition(rig, 'VRF'))
+        clock.now.return_value = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        await rig.controller._publish_node_status('VRF', reason='ProbeFailed')
+        assert condition(rig, 'VRF')['reason'] == 'ProbeFailed'
+        assert condition(rig, 'VRF')['lastTransitionTime'] == (
+            before['lastTransitionTime']
+        )
+
+    asyncio.run(run())
+
+
 def test_status_creates_and_recreates_deleted_object(rig):
     rig.obj = None
     asyncio.run(
@@ -243,7 +281,7 @@ def test_publication_errors_are_nonfatal_and_retried(
     asyncio.run(
         rig.controller._publish_node_status('VRF', 'True', 'Supported')
     )
-    assert rig.controller._node_conditions['VRF']['status'] == 'True'
+    assert rig.controller._node_conditions['VRF'].status == 'True'
     assert 'failed to publish CNINodeStatus node=node-1' in caplog.text
     operation.side_effect = original
     asyncio.run(rig.controller._publish_node_status())
@@ -485,7 +523,7 @@ def test_reporting_failures_preserve_networking_outcome(
     else:
         asyncio.run(rig.controller.ensure(domain))
     rig.firewall.ensure_vrf_firewall.assert_awaited_once_with(domain)
-    assert rig.controller._node_conditions['SystemVRF']['status'] == (
+    assert rig.controller._node_conditions['SystemVRF'].status == (
         'False' if network_failure else 'True'
     )
 

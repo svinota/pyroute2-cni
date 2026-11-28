@@ -3,7 +3,7 @@ import errno
 import logging
 import os
 from configparser import ConfigParser
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from ipaddress import IPv4Network
 from pathlib import Path
@@ -14,6 +14,13 @@ from pyroute2 import AsyncIPRoute, NetlinkError
 from pyroute2_cni.address_pool import AddressPool
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
 from pyroute2_cni.controllers.errors import is_transient_error
+from pyroute2_cni.crds.cni_node_status import (
+    CNINodeStatus,
+    CNINodeStatusCondition,
+    CNINodeStatusStatus,
+    CNINodeStatusSummary,
+    parse_cni_node_status,
+)
 from pyroute2_cni.crds.vrf_domain import (
     VRFAttachment,
     VRFDomain,
@@ -64,23 +71,24 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         if not self.node_name:
             raise RuntimeError('node name is not set')
         self._node_status_lock = asyncio.Lock()
-        self._node_summary = {'uplink': '', 'systemVRF': ''}
-        self._node_conditions = {
-            kind: {
-                'type': kind,
-                'status': 'Unknown',
-                'reason': 'Pending',
-                'message': (
+        self._node_summary = CNINodeStatusSummary(uplink='', system_vrf='')
+        self._node_conditions: dict[str, CNINodeStatusCondition] = {}
+        for kind in ('VRF', 'Forwarding', 'Uplink', 'SystemVRF'):
+            message = 'Observation has not completed'
+            if kind == 'SystemVRF':
+                message = (
                     f'Default interface=vrf-{config["default"]["vrf"]} '
                     'has not been reconciled'
-                    if kind == 'SystemVRF'
-                    else 'Observation has not completed'
-                ),
-            }
-            for kind in ('VRF', 'Forwarding', 'Uplink', 'SystemVRF')
-        }
+                )
+            self._node_conditions[kind] = CNINodeStatusCondition(
+                type=kind,
+                status='Unknown',
+                reason='Pending',
+                message=message,
+                last_transition_time=datetime.now(timezone.utc),
+            )
 
-    def _publish_runner(self, conditions) -> None:
+    def _publish_runner(self, status: CNINodeStatusStatus) -> None:
         args = (self.group, self.version, 'cninodestatuses')
         current = {}
         try:
@@ -91,13 +99,9 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
             if error.status != 404:
                 raise
             try:
-                self.custom_api.create_cluster_custom_object(
+                current = self.custom_api.create_cluster_custom_object(
                     *args,
-                    {
-                        'apiVersion': f'{self.group}/{self.version}',
-                        'kind': 'CNINodeStatus',
-                        'metadata': {'name': self.node_name},
-                    },
+                    CNINodeStatus(name=self.node_name, status=None).render(),
                 )
             except ApiException as conflict:
                 if conflict.status != 409:
@@ -105,17 +109,29 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 current = self.custom_api.get_cluster_custom_object(
                     *args, self.node_name
                 )
-        previous = (current.get('status') or {}).get('conditions') or []
-        by_type = {item['type']: item for item in previous}
-        now = datetime.now(timezone.utc).isoformat()
-        for condition in conditions:
-            old = by_type.get(condition['type'], {})
-            condition['lastTransitionTime'] = (
-                old.get('lastTransitionTime')
-                if old.get('status') == condition['status']
-                else None
-            ) or now
-        if conditions == previous:
+        previous = parse_cni_node_status(current)
+        by_type = {}
+        if previous.status is not None:
+            by_type = {
+                item.type: item for item in previous.status.conditions
+            }
+        now = datetime.now(timezone.utc)
+        conditions = []
+        for condition in status.conditions:
+            old = by_type.get(condition.type)
+            last_transition_time = now
+            if old is not None and old.status == condition.status:
+                last_transition_time = old.last_transition_time
+            conditions.append(
+                replace(
+                    condition,
+                    last_transition_time=last_transition_time,
+                )
+            )
+        desired = CNINodeStatus(
+            name=self.node_name, status=replace(status, conditions=conditions)
+        )
+        if desired.status == previous.status:
             return
         self.custom_api.patch_cluster_custom_object_status(
             *args,
@@ -124,10 +140,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 'metadata': {
                     'resourceVersion': current['metadata']['resourceVersion']
                 },
-                'status': {
-                    'summary': dict(self._node_summary),
-                    'conditions': conditions,
-                },
+                'status': desired.render()['status'],
             },
         )
 
@@ -139,19 +152,21 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         message: str = '',
     ) -> None:
         if condition_type is not None:
-            self._node_conditions[condition_type] = {
-                'type': condition_type,
-                'status': status,
-                'reason': reason,
-                'message': message[:32768],
-            }
+            self._node_conditions[condition_type] = CNINodeStatusCondition(
+                type=condition_type,
+                status=status,
+                reason=reason,
+                message=message[:32768],
+                last_transition_time=datetime.now(timezone.utc),
+            )
         async with self._node_status_lock:
-            conditions = [
-                dict(item) for item in self._node_conditions.values()
-            ]
+            node_status = CNINodeStatusStatus(
+                summary=self._node_summary,
+                conditions=list(self._node_conditions.values()),
+            )
 
             try:
-                await asyncio.to_thread(self._publish_runner, conditions)
+                await asyncio.to_thread(self._publish_runner, node_status)
             except Exception:
                 logging.exception(
                     'failed to publish CNINodeStatus node=%s', self.node_name
@@ -400,7 +415,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         )
         if domain.deletion_timestamp:
             if system:
-                self._node_summary['systemVRF'] = ''
+                self._node_summary = replace(self._node_summary, system_vrf='')
                 await self._publish_node_status(
                     'SystemVRF', 'False', 'Deleting', description
                 )
@@ -408,7 +423,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
             return
         if (
             system
-            and self._node_conditions['SystemVRF']['status'] == 'Unknown'
+            and self._node_conditions['SystemVRF'].status == 'Unknown'
         ):
             await self._publish_node_status(
                 'SystemVRF', 'Unknown', 'Reconciling', description
@@ -439,7 +454,9 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 )
             raise
         if system:
-            self._node_summary['systemVRF'] = domain.vrf_name
+            self._node_summary = replace(
+                self._node_summary, system_vrf=domain.vrf_name
+            )
             await self._publish_node_status(
                 'SystemVRF', 'True', 'Reconciled', f'{description} reconciled'
             )
@@ -543,7 +560,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                         f'Output interface index={link} is missing'
                     )
                 name = interfaces[0].get('ifname')
-                self._node_summary['uplink'] = name
+                self._node_summary = replace(self._node_summary, uplink=name)
         except Exception as error:
             unavailable = isinstance(error, LookupError) or getattr(
                 error, 'code', None
@@ -689,7 +706,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 logging.info('vrf resync: ensuring domain=%s', domain.name)
                 await self.ensure(domain)
         except Exception as error:
-            if self._node_conditions['SystemVRF']['status'] == 'Unknown':
+            if self._node_conditions['SystemVRF'].status == 'Unknown':
                 await self._publish_node_status(
                     'SystemVRF',
                     'Unknown',
