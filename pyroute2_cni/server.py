@@ -389,6 +389,11 @@ async def main(config: ConfigParser) -> None:
     traffic_interval = int(config['default']['traffic_interval_seconds'])
     if traffic_interval <= 0:
         raise ValueError('traffic_interval_seconds must be positive')
+    traffic_window = int(config['default']['traffic_window_seconds'])
+    if traffic_window <= traffic_interval:
+        raise ValueError(
+            'traffic_window_seconds must exceed traffic_interval_seconds'
+        )
     address_pool = AddressPool(node_name, config)
 
     # load system state
@@ -419,7 +424,9 @@ async def main(config: ConfigParser) -> None:
     vrf_controller = VRFController(
         config, address_pool, frr_manager, node_status
     )
-    traffic_monitor = InterfaceTrafficMonitor(node_status)
+    traffic_monitor = InterfaceTrafficMonitor(
+        node_status, window_seconds=traffic_window
+    )
     vrfnodeconfig_controller = VRFNodeConfigController(config, frr_manager)
     vrfroutingpolicy_controller = VRFRoutingPolicyController(config)
     cniconfigselection_controller = CNIConfigSelectionController(config)
