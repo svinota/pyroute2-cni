@@ -16,6 +16,8 @@ from pyroute2 import NetlinkError
 from pyroute2_cni.controllers import base_crd_controller
 from pyroute2_cni.controllers import vrf_controller as vrf
 from pyroute2_cni.crds.vrf_domain import VRFDomain
+from pyroute2_cni.managers import cni_node_status_manager as status_manager
+from pyroute2_cni.managers.cni_node_status_manager import CNINodeStatusManager
 
 
 @pytest.fixture
@@ -104,7 +106,8 @@ def rig(monkeypatch):
     monkeypatch.setattr(vrf.Path, 'read_text', read)
     writer = MagicMock()
     monkeypatch.setattr(vrf, 'set_sysctl', writer)
-    state.controller = vrf.VRFController(config, pool, frr)
+    node_status = CNINodeStatusManager('node-1', api)
+    state.controller = vrf.VRFController(config, pool, frr, node_status)
     state.config = config
     state.firewall = firewall
     state.pool = pool
@@ -131,7 +134,9 @@ def condition(rig, kind):
 def test_constructor_requires_node_name(rig, monkeypatch):
     monkeypatch.delenv('NODE_NAME')
     with pytest.raises(RuntimeError, match='node name is not set'):
-        vrf.VRFController(rig.config, rig.pool, rig.frr)
+        vrf.VRFController(
+            rig.config, rig.pool, rig.frr, rig.controller.node_status
+        )
 
 
 def test_initial_conditions_are_unknown(rig):
@@ -154,7 +159,7 @@ def test_initial_conditions_are_unknown(rig):
 def test_status_transitions_messages_and_noop(rig, monkeypatch):
     clock = MagicMock()
     clock.now.return_value = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(vrf, 'datetime', clock)
+    monkeypatch.setattr(status_manager, 'datetime', clock)
 
     async def run():
         await rig.controller._publish_node_status(
@@ -197,14 +202,14 @@ def test_status_summary_change_is_published(rig):
     async def run():
         await rig.controller._publish_node_status()
         before = deepcopy(rig.obj['status']['conditions'])
-        rig.controller._node_summary = replace(
-            rig.controller._node_summary, uplink='eth7', system_vrf='vrf-42'
-        )
+        rig.controller.node_status.update(uplink='eth7', system_vrf='vrf-42')
         await rig.controller._publish_node_status()
         assert rig.api.patch_cluster_custom_object_status.call_count == 2
         assert rig.obj['status']['summary'] == {
             'uplink': 'eth7',
             'systemVRF': 'vrf-42',
+            'vxlanTraffic': '',
+            'bgpTraffic': '',
         }
         assert rig.obj['status']['conditions'] == before
         await rig.controller._publish_node_status()
@@ -216,7 +221,7 @@ def test_status_summary_change_is_published(rig):
 def test_status_reason_change_preserves_transition_time(rig, monkeypatch):
     clock = MagicMock()
     clock.now.return_value = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(vrf, 'datetime', clock)
+    monkeypatch.setattr(status_manager, 'datetime', clock)
 
     async def run():
         await rig.controller._publish_node_status('VRF', reason='Pending')
@@ -281,7 +286,7 @@ def test_publication_errors_are_nonfatal_and_retried(
     asyncio.run(
         rig.controller._publish_node_status('VRF', 'True', 'Supported')
     )
-    assert rig.controller._node_conditions['VRF'].status == 'True'
+    assert rig.controller.node_status.condition_status('VRF') == 'True'
     assert 'failed to publish CNINodeStatus node=node-1' in caplog.text
     operation.side_effect = original
     asyncio.run(rig.controller._publish_node_status())
@@ -523,9 +528,78 @@ def test_reporting_failures_preserve_networking_outcome(
     else:
         asyncio.run(rig.controller.ensure(domain))
     rig.firewall.ensure_vrf_firewall.assert_awaited_once_with(domain)
-    assert rig.controller._node_conditions['SystemVRF'].status == (
+    assert rig.controller.node_status.condition_status('SystemVRF') == (
         'False' if network_failure else 'True'
     )
+
+
+def test_multiple_monitors_preserve_each_others_observations(rig):
+    async def run():
+        await rig.controller._publish_node_status(
+            'Uplink', 'True', 'Discovered', uplink='eth7'
+        )
+        rig.controller.node_status.update(
+            'VXLANReceiveTraffic',
+            'True',
+            'TrafficObserved',
+            'Receive traffic observed on interfaces: eth7',
+            vxlan_traffic='TrafficObserved',
+        )
+        await rig.controller.node_status.publish()
+        traffic = deepcopy(condition(rig, 'VXLANReceiveTraffic'))
+        await rig.controller._publish_node_status(
+            'Forwarding', 'True', 'Enabled'
+        )
+        assert condition(rig, 'VXLANReceiveTraffic') == traffic
+        assert condition(rig, 'Uplink')['status'] == 'True'
+        assert condition(rig, 'Forwarding')['status'] == 'True'
+        assert rig.obj['status']['summary']['uplink'] == 'eth7'
+        assert rig.obj['status']['summary']['vxlanTraffic'] == (
+            'TrafficObserved'
+        )
+
+    asyncio.run(run())
+
+
+def test_update_during_publication_is_in_next_snapshot(rig):
+    original_get = rig.api.get_cluster_custom_object.side_effect
+    release = threading.Event()
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+
+        def get(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(timeout=5)
+            return original_get(*args, **kwargs)
+
+        rig.api.get_cluster_custom_object.side_effect = get
+        manager = rig.controller.node_status
+        first = asyncio.create_task(manager.publish())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            manager.update(
+                'VXLANReceiveTraffic',
+                'True',
+                'TrafficObserved',
+                vxlan_traffic='TrafficObserved',
+            )
+            second = asyncio.create_task(manager.publish())
+        finally:
+            release.set()
+        await asyncio.gather(first, second)
+
+    asyncio.run(run())
+    patches = rig.api.patch_cluster_custom_object_status.call_args_list
+    assert len(patches) == 2
+    first_status = patches[0].args[4]['status']
+    assert first_status['summary']['vxlanTraffic'] == ''
+    assert 'VXLANReceiveTraffic' not in {
+        item['type'] for item in first_status['conditions']
+    }
+    assert condition(rig, 'VXLANReceiveTraffic')['status'] == 'True'
+    assert rig.obj['status']['summary']['vxlanTraffic'] == 'TrafficObserved'
 
 
 @pytest.mark.parametrize('stage', ['vrf', 'firewall'])

@@ -29,7 +29,10 @@ def test_cni_node_status_round_trip(with_conditions):
         name='node-1',
         status=CNINodeStatusStatus(
             summary=CNINodeStatusSummary(
-                uplink='eth7', system_vrf='vrf-42'
+                uplink='eth7',
+                system_vrf='vrf-42',
+                vxlan_traffic='TrafficObserved',
+                bgp_traffic='NoRecentTraffic',
             ),
             conditions=conditions,
         ),
@@ -39,7 +42,10 @@ def test_cni_node_status_round_trip(with_conditions):
     assert body['kind'] == 'CNINodeStatus'
     assert body['metadata'] == {'name': 'node-1'}
     assert body['status']['summary'] == {
-        'uplink': 'eth7', 'systemVRF': 'vrf-42'
+        'uplink': 'eth7',
+        'systemVRF': 'vrf-42',
+        'vxlanTraffic': 'TrafficObserved',
+        'bgpTraffic': 'NoRecentTraffic',
     }
     if with_conditions:
         assert body['status']['conditions'] == [

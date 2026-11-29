@@ -16,6 +16,8 @@ class CNINodeStatusCondition:
 class CNINodeStatusSummary:
     uplink: str
     system_vrf: str
+    vxlan_traffic: str = ''
+    bgp_traffic: str = ''
 
 
 @dataclass(frozen=True)
@@ -45,7 +47,9 @@ def _render_status(status: CNINodeStatusStatus) -> dict[str, Any]:
         'summary': {
             'uplink': status.summary.uplink,
             'systemVRF': status.summary.system_vrf,
-        },
+            'vxlanTraffic': status.summary.vxlan_traffic,
+            'bgpTraffic': status.summary.bgp_traffic,
+        }
     }
     if status.conditions:
         body['conditions'] = [
@@ -71,6 +75,8 @@ def parse_cni_node_status(item: dict[str, Any]) -> CNINodeStatus:
             summary=CNINodeStatusSummary(
                 uplink=str(summary.get('uplink') or ''),
                 system_vrf=str(summary.get('systemVRF') or ''),
+                vxlan_traffic=str(summary.get('vxlanTraffic') or ''),
+                bgp_traffic=str(summary.get('bgpTraffic') or ''),
             ),
             conditions=[
                 CNINodeStatusCondition(

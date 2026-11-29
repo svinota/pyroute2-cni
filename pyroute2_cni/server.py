@@ -36,7 +36,12 @@ from pyroute2_cni.controllers.vrf_routing_policy_controller import (
     VRFRoutingPolicyController,
 )
 from pyroute2_cni.controllers.vrnc_controller import VRFNodeConfigController
+from pyroute2_cni.kubernetes import get_custom_objects_api
+from pyroute2_cni.managers.cni_node_status_manager import CNINodeStatusManager
 from pyroute2_cni.managers.frr_manager import FRRManager
+from pyroute2_cni.managers.interface_traffic_monitor import (
+    InterfaceTrafficMonitor,
+)
 from pyroute2_cni.network import CNIError
 from pyroute2_cni.protocols import PluginProtocol
 from pyroute2_cni.request import CNIRequest
@@ -381,6 +386,9 @@ async def main(config: ConfigParser) -> None:
     )
     ready.set()
     node_name = os.environ['NODE_NAME']
+    traffic_interval = int(config['default']['traffic_interval_seconds'])
+    if traffic_interval <= 0:
+        raise ValueError('traffic_interval_seconds must be positive')
     address_pool = AddressPool(node_name, config)
 
     # load system state
@@ -407,7 +415,11 @@ async def main(config: ConfigParser) -> None:
     namespace_controller = NamespaceController(config)
     frr_manager = FRRManager('/pyroute2-cni/templates/frr.conf.tpl', config)
     node_controller = NodeController(config, frr_manager)
-    vrf_controller = VRFController(config, address_pool, frr_manager)
+    node_status = CNINodeStatusManager(node_name, get_custom_objects_api())
+    vrf_controller = VRFController(
+        config, address_pool, frr_manager, node_status
+    )
+    traffic_monitor = InterfaceTrafficMonitor(node_status)
     vrfnodeconfig_controller = VRFNodeConfigController(config, frr_manager)
     vrfroutingpolicy_controller = VRFRoutingPolicyController(config)
     cniconfigselection_controller = CNIConfigSelectionController(config)
@@ -516,6 +528,13 @@ async def main(config: ConfigParser) -> None:
         )
         raise
 
+    traffic_monitor_task = asyncio.create_task(
+        run_periodic_job(
+            traffic_monitor.poll,
+            traffic_interval,
+            'periodic interface traffic observation',
+        )
+    )
     loop = asyncio.get_event_loop()
     for signal_num in (signal.SIGTERM, signal.SIGINT, signal.SIGQUIT):
         loop.add_signal_handler(
@@ -531,6 +550,7 @@ async def main(config: ConfigParser) -> None:
                     cniconfigselection_watch_task,
                     address_pool_gc_task,
                     vrf_periodic_task,
+                    traffic_monitor_task,
                     *policy_tasks,
                 ],
                 signal_num,
@@ -546,6 +566,7 @@ async def main(config: ConfigParser) -> None:
             cniconfigselection_watch_task,
             address_pool_gc_task,
             vrf_periodic_task,
+            traffic_monitor_task,
             *policy_tasks,
         )
     finally:
@@ -559,6 +580,7 @@ async def main(config: ConfigParser) -> None:
         cniconfigselection_watch_task.cancel()
         address_pool_gc_task.cancel()
         vrf_periodic_task.cancel()
+        traffic_monitor_task.cancel()
         readiness_server.close()
         await readiness_server.wait_closed()
         with contextlib.suppress(asyncio.CancelledError):
@@ -577,6 +599,8 @@ async def main(config: ConfigParser) -> None:
             await address_pool_gc_task
         with contextlib.suppress(asyncio.CancelledError):
             await vrf_periodic_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await traffic_monitor_task
         for task in policy_tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task

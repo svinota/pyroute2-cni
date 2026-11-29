@@ -48,7 +48,12 @@ def test_cni_node_status_conditions(crds):
     assert set(status['properties']) == {'summary', 'conditions'}
     summary = status['properties']['summary']
     assert summary['type'] == 'object'
-    assert set(summary['properties']) == {'uplink', 'systemVRF'}
+    assert set(summary['properties']) == {
+        'uplink',
+        'systemVRF',
+        'vxlanTraffic',
+        'bgpTraffic',
+    }
     conditions = status['properties']['conditions']
     assert conditions['type'] == 'array'
     assert conditions['x-kubernetes-list-type'] == 'map'
@@ -66,7 +71,14 @@ def test_cni_node_status_conditions(crds):
     assert properties == {
         'type': {
             'type': 'string',
-            'enum': ['VRF', 'Forwarding', 'Uplink', 'SystemVRF'],
+            'enum': [
+                'VRF',
+                'Forwarding',
+                'Uplink',
+                'SystemVRF',
+                'VXLANReceiveTraffic',
+                'BGPReceiveTraffic',
+            ],
         },
         'status': {'type': 'string', 'enum': ['True', 'False', 'Unknown']},
         'reason': {

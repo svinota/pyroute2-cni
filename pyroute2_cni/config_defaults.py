@@ -6,6 +6,7 @@ from pyroute2_cni.kubernetes import get_node_ip
 DEFAULT_LOG_LEVEL = 'INFO'
 GC_INTERVAL_SECONDS = '300'
 FW_INTERVAL_SECONDS = '30'
+TRAFFIC_INTERVAL_SECONDS = '30'
 CNI_CONFIG_DIR = '/host/etc/cni/net.d'
 READINESS_HOST = '0.0.0.0'
 READINESS_PORT = '24800'
@@ -31,6 +32,9 @@ def config_set_defaults(config: ConfigParser) -> None:
     config['default'].setdefault('system_vrf_type', 'l3vni')
     config['default'].setdefault('gc_interval_seconds', GC_INTERVAL_SECONDS)
     config['default'].setdefault('fw_interval_seconds', FW_INTERVAL_SECONDS)
+    config['default'].setdefault(
+        'traffic_interval_seconds', TRAFFIC_INTERVAL_SECONDS
+    )
     config['default'].setdefault('cni_config_dir', CNI_CONFIG_DIR)
     config['readiness'].setdefault('host', READINESS_HOST)
     config['readiness'].setdefault('port', READINESS_PORT)
