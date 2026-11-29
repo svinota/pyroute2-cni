@@ -192,11 +192,28 @@ Here is an example `VRFDomain` you can use to create your own:
           port: 4789
 
 * vrf: VRF id
-* table: routing table id
+* table: routing table ID; values below ``service_vrf_max`` also enable
+  automatic destination-based lookup of the domain's routes outside its VRF
 * prefix: pod network prefix
 * prefixlen: pod network prefix length
 * ipblocklen: IPBlock sub-prefix length
 * attachments: VNI attachments deployed in the VRF
+
+.. warning::
+
+    ``[default] service_vrf_max`` defaults to ``512``. When
+    ``spec.table < service_vrf_max``, the CNI installs an RPDB rule at
+    priority ``12000`` matching the domain's entire destination prefix
+    and selecting its routing table. The rule is not restricted to an
+    incoming interface or originating VRF.
+
+    Use a table ID at or above the configured threshold for tenant
+    networks that must not receive this automatic global lookup rule.
+    For example, the ``table: 10200`` above is outside the default service
+    range. Avoid overlapping prefixes between service VRFs.
+
+    This rule changes local policy routing; it is not an EVPN route-target
+    import policy and does not bypass firewall rules.
 
 Available attachment types:
 

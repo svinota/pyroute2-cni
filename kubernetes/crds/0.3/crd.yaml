@@ -219,7 +219,12 @@ spec:
                   description: "VRF id"
                 table:
                   type: integer
-                  description: "Routing table id"
+                  description: >-
+                    Routing table ID. Values below the node agent's
+                    service_vrf_max setting (default 512) also enable an
+                    RPDB rule at priority 12000 matching the domain's
+                    destination prefix and selecting this table without
+                    an incoming-interface or originating-VRF restriction.
                 prefix:
                   type: string
                   description: "Pod network prefix"
