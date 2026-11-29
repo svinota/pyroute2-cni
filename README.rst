@@ -35,7 +35,7 @@ Stable version:
 
     kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.3/
     kubectl wait --for=condition=Established crd/ipblocks.ipam.pyroute2.org
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/0.3.0/
+    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/0.3.2/
 
 
 This waits for the CRD to become established before applying the namespace,
@@ -64,6 +64,15 @@ network used by your nodes.
             ...
             cni:
                 name: none
+
+Make sure that Talos loads VRF kernel module:
+
+.. code::
+
+    ---
+    apiVersion: v1alpha1
+    kind: KernelModuleConfig
+    name: vrf
 
 After running `talosctl ... health`, continue with the standard Kubernetes
 install from the section above and run `kubectl apply -k ...`
