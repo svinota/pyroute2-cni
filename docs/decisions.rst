@@ -203,6 +203,9 @@ Only the CM pod writes ``CNIStatus`` objects and their status subresources.
 Node-local CNI/FRR containers publish health via probe/metrics endpoints and
 remain non-writers for ``CNIStatus``.
 
+This planned resource is distinct from ``CNINodeStatus``, introduced in
+0.3.2 and written directly by node-local CNI agents.
+
 The CM pod observes the local node for BGP/FDB inconsistencies to catch
 failures quickly, but relies on metrics to mark subsystems as healthy.
 
@@ -229,8 +232,8 @@ Revisit if CM polling becomes too latent/expensive.
 
 .. _decision-20261110-01:
 
-20261110-01: CNI role is read-only for non-IPAM CRDs
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+20261110-01: CNI role restricts non-IPAM writes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 :Status: accepted
 :Implementation: implemented
@@ -246,8 +249,14 @@ Decision
 
 The ``pyroute2-cni-clusterrole`` role must be restricted as follows:
 
-* For non-IPAM CRDs, allow read-only access (``get``, ``list``, ``watch``).
+* For non-IPAM CRDs, allow read-only access (``get``, ``list``, ``watch``),
+  except for the explicitly listed permissions below.
 * Allow updates only for status subresources where needed for reconciliation.
+* Starting with 0.3.2, allow ``get`` and ``create`` on ``cninodestatuses``
+  and ``patch`` on ``cninodestatuses/status``. Node agents create missing
+  objects and publish local observations through the status subresource.
+* Do not grant ``update``, ``patch``, or ``delete`` on the main
+  ``cninodestatuses`` resource endpoint.
 * Keep write access for IPAM CRDs required by node-local allocation flows.
 * Do not grant spec mutation rights for other CNI CRDs.
 
@@ -263,8 +272,13 @@ Consequences
 ^^^^^^^^^^^^
 
 * Reduced control-plane abuse surface from privileged node agents.
+* Each node agent uses its node name as the ``CNINodeStatus`` object name.
+  This is application behavior, not an authorization boundary: the shared
+  ClusterRole does not restrict these permissions to the agent's own
+  node-status object.
 
 Review trigger
 ^^^^^^^^^^^^^^
 
-Revisit if non-IPAM CRD write verbs are requested for CNI SA.
+Revisit if additional non-IPAM write permissions are requested for the
+CNI service account.
