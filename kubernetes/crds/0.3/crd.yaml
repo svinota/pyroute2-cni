@@ -413,7 +413,12 @@ spec:
                       description: "Name of the target node"
                 routerId:
                   type: string
-                  description: "Preferred router ID for this node"
+                  description: >-
+                    Optional BGP router ID. Full-mesh discovery also uses
+                    this value as the BGP neighbor address for this node.
+                    When used as a mesh peer address, it must be a unique,
+                    reachable IPv4 address assigned to the node. This field
+                    does not assign addresses or configure BGP update-source.
                 routeReflectors:
                   type: array
                   items:
@@ -430,7 +435,9 @@ spec:
                         description: "Interface name"
                       local:
                         type: string
-                        description: "Preferred local address"
+                        description: >-
+                          Local VXLAN VTEP address. Does not configure the
+                          BGP transport source address.
             status:
               type: object
               properties:

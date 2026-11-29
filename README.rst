@@ -148,11 +148,24 @@ basis:
           local: 192.168.124.2
 
 * nodeRef.name: target node name
-* routerId: preferred router ID for the node
+* routerId: optional BGP router ID; also used by full-mesh discovery as
+  the BGP neighbor address for this node
 * routeReflectors: (optional) BGP route reflector peers for the node
-* interfaces: node interfaces and their preferred local addresses
+* interfaces: underlay interfaces and their local VXLAN VTEP addresses
 
 If no `routeReflectors` are given, the CNI builds a BGP mesh in the cluster.
+
+.. warning::
+
+    Nodes using full-mesh discovery prefer a peer's `routerId` over its
+    Kubernetes node addresses. When this node is a mesh peer, use a unique,
+    reachable IPv4 address assigned to the node, not an arbitrary logical
+    identifier. Without a configured `routerId`, mesh discovery uses the
+    peer's first InternalIP, falling back to its first ExternalIP.
+
+    Setting `routerId` does not assign an address to an interface or
+    configure BGP `update-source`. Likewise, `interfaces[].local` configures
+    the VXLAN VTEP address, not the BGP transport source address.
 
 **VRFDomain**
 

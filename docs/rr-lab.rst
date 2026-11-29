@@ -380,8 +380,15 @@ your setup accordingly in order to inject prefixes.
 Now it's time to configure Kubernetes nodes to use our RR. Adjust and apply
 the VRFNodeConfig from examples:
 
-.. warning::  Use your node IP address for `routerId` and `interfaces[].local`,
-    and place the RR address in the `routeReflectors[]` list.
+.. warning::
+
+    For this lab, use your node IP address for both `routerId` and
+    `interfaces[].local`, and place the RR address in `routeReflectors[]`.
+
+    These fields have different purposes: `routerId` sets the BGP router
+    ID and is also used as the peer address by nodes using full-mesh
+    discovery; `interfaces[].local` sets the VXLAN VTEP address.
+    Neither field configures BGP `update-source`.
 
 .. code-block::
 
