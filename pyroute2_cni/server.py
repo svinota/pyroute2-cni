@@ -15,7 +15,7 @@ from configparser import ConfigParser
 from functools import partial
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Coroutine, Optional, TypeVar
 
 from pydantic import ValidationError
 
@@ -47,6 +47,7 @@ from pyroute2_cni.protocols import PluginProtocol
 from pyroute2_cni.request import CNIRequest
 
 PLUGIN_NAME = 'pyroute2-cni-plugin'
+T = TypeVar('T')
 
 
 class CNIProtocol(asyncio.Protocol):
@@ -293,16 +294,21 @@ def cni_request_handler(sock_dgram, registry):
 
 async def run_fd_receiver(
     registry: dict[str, CNIRequest], socket_path: str
-) -> None:
+) -> socket.socket:
     if os.path.exists(socket_path):
         os.unlink(socket_path)
     server_sock_dgram = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-    server_sock_dgram.bind(socket_path)
-    server_sock_dgram.setblocking(False)
-    loop = asyncio.get_running_loop()
-    loop.add_reader(
-        server_sock_dgram, cni_request_handler, server_sock_dgram, registry
-    )
+    try:
+        server_sock_dgram.bind(socket_path)
+        server_sock_dgram.setblocking(False)
+        loop = asyncio.get_running_loop()
+        loop.add_reader(
+            server_sock_dgram, cni_request_handler, server_sock_dgram, registry
+        )
+    except BaseException:
+        server_sock_dgram.close()
+        raise
+    return server_sock_dgram
 
 
 async def run_periodic_job(
@@ -318,10 +324,57 @@ async def run_periodic_job(
             logging.warning('%s failed: %s', description, e)
 
 
-def handle_signal(tasks: list[asyncio.Task], signal_num) -> None:
+def handle_signal(task: asyncio.Task[None], signal_num: int) -> None:
     logging.info(f'got signal {signal.Signals(signal_num).name}')
-    for task in tasks:
-        task.cancel()
+    task.cancel()
+
+
+def watch_runner(
+    watch: Callable[
+        [asyncio.Queue[tuple[str, T] | None], asyncio.Event],
+        Coroutine[Any, Any, None],
+    ]
+) -> Callable[[asyncio.Event], Coroutine[Any, Any, None]]:
+    async def run(ready: asyncio.Event) -> None:
+        queue: asyncio.Queue[tuple[str, T] | None] = asyncio.Queue()
+        await watch(queue, ready)
+
+    return run
+
+
+def raise_if_task_stopped(tasks: dict[str, asyncio.Task[None]]) -> None:
+    for name, task in tasks.items():
+        if not task.done():
+            continue
+        if task.cancelled():
+            raise RuntimeError(
+                f'background task {name} cancelled unexpectedly'
+            )
+        task.result()
+        raise RuntimeError(f'background task {name} stopped unexpectedly')
+
+
+async def wait_for_watchers_ready(
+    ready: dict[str, asyncio.Event], tasks: dict[str, asyncio.Task[None]]
+) -> None:
+    ready_wait = asyncio.gather(*(event.wait() for event in ready.values()))
+    try:
+        waitables: list[asyncio.Future[Any]] = [ready_wait, *tasks.values()]
+        while True:
+            done, _ = await asyncio.wait(
+                waitables, timeout=1, return_when=asyncio.FIRST_COMPLETED
+            )
+            raise_if_task_stopped(tasks)
+            if ready_wait in done:
+                await ready_wait
+                return
+            pending = [
+                name for name, event in ready.items() if not event.is_set()
+            ]
+            logging.info('waiting for controller readiness: %s', pending)
+    finally:
+        ready_wait.cancel()
+        await asyncio.gather(ready_wait, return_exceptions=True)
 
 
 def load_plugin(config: ConfigParser, address_pool: AddressPool):
@@ -367,24 +420,6 @@ def install_cni_assets() -> None:
 
 
 async def main(config: ConfigParser) -> None:
-    registry: dict[str, CNIRequest] = {}
-    ready = asyncio.Event()
-    namespace_ready = asyncio.Event()
-    node_ready = asyncio.Event()
-    vrf_ready = asyncio.Event()
-    vrfnodeconfig_ready = asyncio.Event()
-    vrfroutingpolicy_ready = asyncio.Event()
-
-    await run_fd_receiver(
-        registry, socket_path=config['api']['socket_path_fd']
-    )
-    readiness_server = await run_readiness_server(
-        ready,
-        registry,
-        host=config['readiness']['host'],
-        port=int(config['readiness']['port']),
-    )
-    ready.set()
     node_name = os.environ['NODE_NAME']
     traffic_interval = int(config['default']['traffic_interval_seconds'])
     if traffic_interval <= 0:
@@ -394,223 +429,177 @@ async def main(config: ConfigParser) -> None:
         raise ValueError(
             'traffic_window_seconds must exceed traffic_interval_seconds'
         )
-    address_pool = AddressPool(node_name, config)
 
-    # load system state
-    plugin = load_plugin(config, address_pool)
-    plugin.on_frr_ready = ready.set
+    registry: dict[str, CNIRequest] = {}
+    ready = asyncio.Event()
+    tasks: dict[str, asyncio.Task[None]] = {}
+    watch_ready: dict[str, asyncio.Event] = {}
+    servers: list[asyncio.AbstractServer] = []
+    registered_signals: list[signal.Signals] = []
+    fd_receiver: socket.socket | None = None
+    loop = asyncio.get_running_loop()
+    main_task = asyncio.current_task()
+    assert main_task is not None
+
+    def start_task(
+        name: str, coroutine: Coroutine[Any, Any, None]
+    ) -> asyncio.Task[None]:
+        if name in tasks:
+            coroutine.close()
+            raise ValueError(f'duplicate background task: {name}')
+        task = asyncio.create_task(coroutine, name=name)
+        tasks[name] = task
+        return task
+
     try:
-        await plugin.resync()
-    except FileNotFoundError as e:
-        logging.error('FRR reload socket never appeared: %s', e)
-        raise SystemExit(1)
-    namespace_watch_queue: asyncio.Queue[tuple[str, str] | None] = (
-        asyncio.Queue()
-    )
-    node_watch_queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
-    vrf_domain_watch_queue: asyncio.Queue[tuple[str, Any] | None] = (
-        asyncio.Queue()
-    )
-    vrfnodeconfig_watch_queue: asyncio.Queue[tuple[str, Any] | None] = (
-        asyncio.Queue()
-    )
-    vrfroutingpolicy_watch_queue: asyncio.Queue[tuple[str, Any] | None] = (
-        asyncio.Queue()
-    )
-    namespace_controller = NamespaceController(config)
-    frr_manager = FRRManager('/pyroute2-cni/templates/frr.conf.tpl', config)
-    node_controller = NodeController(config, frr_manager)
-    node_status = CNINodeStatusManager(node_name, get_custom_objects_api())
-    vrf_controller = VRFController(
-        config, address_pool, frr_manager, node_status
-    )
-    traffic_monitor = InterfaceTrafficMonitor(
-        node_status, window_seconds=traffic_window
-    )
-    vrfnodeconfig_controller = VRFNodeConfigController(config, frr_manager)
-    vrfroutingpolicy_controller = VRFRoutingPolicyController(config)
-    cniconfigselection_controller = CNIConfigSelectionController(config)
-    namespace_watch_task = asyncio.create_task(
-        namespace_controller.watch(namespace_watch_queue, namespace_ready)
-    )
-    node_watch_task = asyncio.create_task(
-        node_controller.watch(node_watch_queue, node_ready)
-    )
-    vrf_domain_watch_task = asyncio.create_task(
-        vrf_controller.watch(vrf_domain_watch_queue, vrf_ready)
-    )
-    vrfnodeconfig_watch_task = asyncio.create_task(
-        vrfnodeconfig_controller.watch(
-            vrfnodeconfig_watch_queue, vrfnodeconfig_ready
-        )
-    )
-    vrfroutingpolicy_watch_task = asyncio.create_task(
-        vrfroutingpolicy_controller.watch(
-            vrfroutingpolicy_watch_queue, vrfroutingpolicy_ready
-        )
-    )
-    cniconfigselection_watch_queue: asyncio.Queue[tuple[str, Any] | None] = (
-        asyncio.Queue()
-    )
-    cniconfigselection_ready = asyncio.Event()
-    cniconfigselection_watch_task = asyncio.create_task(
-        cniconfigselection_controller.watch(
-            cniconfigselection_watch_queue, cniconfigselection_ready
-        )
-    )
-    address_pool_gc_task = asyncio.create_task(
-        run_periodic_job(
-            address_pool.gc_empty_blocks,
-            int(config['default']['gc_interval_seconds']),
-            'periodic IPBlock gc',
-        )
-    )
-    vrf_periodic_task = asyncio.create_task(
-        run_periodic_job(
-            vrf_controller.reconcile_firewall,
-            int(config['default']['fw_interval_seconds']),
-            'periodic VRF firewall reconciliation',
-        )
-    )
-
-    async def _log_readiness_wait() -> None:
-        while True:
-            logging.info(
-                (
-                    'waiting for controller readiness: '
-                    'namespace=%s vrf=%s vrfnodeconfig=%s '
-                    'vrfroutingpolicy=%s cniconfigselection=%s'
-                ),
-                namespace_ready.is_set(),
-                vrf_ready.is_set(),
-                vrfnodeconfig_ready.is_set(),
-                vrfroutingpolicy_ready.is_set(),
-                cniconfigselection_ready.is_set(),
+        for signal_num in (signal.SIGTERM, signal.SIGINT, signal.SIGQUIT):
+            loop.add_signal_handler(
+                signal_num, partial(handle_signal, main_task, signal_num)
             )
-            await asyncio.sleep(1)
+            registered_signals.append(signal_num)
 
-    readiness_wait_log_task = asyncio.create_task(_log_readiness_wait())
-    try:
-        await asyncio.gather(
-            namespace_ready.wait(),
-            vrf_ready.wait(),
-            vrfnodeconfig_ready.wait(),
-            vrfroutingpolicy_ready.wait(),
-            cniconfigselection_ready.wait(),
+        fd_receiver = await run_fd_receiver(
+            registry, socket_path=config['api']['socket_path_fd']
         )
-    finally:
-        readiness_wait_log_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await readiness_wait_log_task
-
-    policy_tasks = []
-    if plugin.network_policy_controller is not None:
-        await plugin.network_policy_controller.reconcile()
-        policy_tasks.append(
-            asyncio.create_task(plugin.network_policy_controller.watch())
+        servers.append(
+            await run_readiness_server(
+                ready,
+                registry,
+                host=config['readiness']['host'],
+                port=int(config['readiness']['port']),
+            )
         )
+        ready.set()
 
-    logging.info(
-        'all controllers ready; creating CNI API socket at path=%s',
-        config['api']['socket_path_api'],
-    )
-    socket_parent = Path(config['api']['socket_path_api']).parent
-    logging.info(
-        'socket parent dir exists=%s writable=%s path=%s',
-        socket_parent.exists(),
-        os.access(socket_parent, os.W_OK),
-        socket_parent,
-    )
-    cni_server = CNIServer(config, registry, plugin)
-    try:
-        await cni_server.setup_endpoint()
+        address_pool = AddressPool(node_name, config)
+        plugin = load_plugin(config, address_pool)
+        plugin.on_frr_ready = ready.set
+        try:
+            await plugin.resync()
+        except FileNotFoundError as e:
+            logging.error('FRR reload socket never appeared: %s', e)
+            raise SystemExit(1)
+
+        frr_manager = FRRManager(
+            '/pyroute2-cni/templates/frr.conf.tpl', config
+        )
+        node_status = CNINodeStatusManager(node_name, get_custom_objects_api())
+        vrf_controller = VRFController(
+            config, address_pool, frr_manager, node_status
+        )
+        traffic_monitor = InterfaceTrafficMonitor(
+            node_status, window_seconds=traffic_window
+        )
+        namespace_controller = NamespaceController(config)
+        node_controller = NodeController(config, frr_manager)
+        vrfnodeconfig_controller = VRFNodeConfigController(config, frr_manager)
+        vrfroutingpolicy_controller = VRFRoutingPolicyController(config)
+        cniconfigselection_controller = CNIConfigSelectionController(config)
+
+        watchers = {
+            'namespace': watch_runner(namespace_controller.watch),
+            'node': watch_runner(node_controller.watch),
+            'vrf': watch_runner(vrf_controller.watch),
+            'vrfnodeconfig': watch_runner(vrfnodeconfig_controller.watch),
+            'vrfroutingpolicy': watch_runner(
+                vrfroutingpolicy_controller.watch
+            ),
+            'cniconfigselection': watch_runner(
+                cniconfigselection_controller.watch
+            ),
+        }
+        for name, watch in watchers.items():
+            event = asyncio.Event()
+            watch_ready[name] = event
+            start_task(f'watch:{name}', watch(event))
+
+        periodic_jobs = (
+            (
+                'ipblock-gc',
+                address_pool.gc_empty_blocks,
+                int(config['default']['gc_interval_seconds']),
+                'periodic IPBlock gc',
+            ),
+            (
+                'vrf-firewall',
+                vrf_controller.reconcile_firewall,
+                int(config['default']['fw_interval_seconds']),
+                'periodic VRF firewall reconciliation',
+            ),
+        )
+        for name, job, interval, description in periodic_jobs:
+            start_task(
+                f'periodic:{name}',
+                run_periodic_job(job, interval, description),
+            )
+
+        # Preserve the existing barrier: node watch is not required.
+        required_ready = {
+            name: event
+            for name, event in watch_ready.items()
+            if name != 'node'
+        }
+        await wait_for_watchers_ready(required_ready, tasks)
+
+        if plugin.network_policy_controller is not None:
+            await plugin.network_policy_controller.reconcile()
+            start_task(
+                'watch:network-policy',
+                plugin.network_policy_controller.watch(),
+            )
+
+        logging.info(
+            'all controllers ready; creating CNI API socket at path=%s',
+            config['api']['socket_path_api'],
+        )
+        socket_parent = Path(config['api']['socket_path_api']).parent
+        logging.info(
+            'socket parent dir exists=%s writable=%s path=%s',
+            socket_parent.exists(),
+            os.access(socket_parent, os.W_OK),
+            socket_parent,
+        )
+        cni_server = CNIServer(config, registry, plugin)
+        try:
+            await cni_server.setup_endpoint()
+        except Exception:
+            logging.exception(
+                'failed to create CNI API socket at path=%s',
+                config['api']['socket_path_api'],
+            )
+            raise
+        servers.append(cni_server.endpoint)
         logging.info(
             'CNI API socket created successfully at path=%s',
             config['api']['socket_path_api'],
         )
-    except Exception:
-        logging.exception(
-            'failed to create CNI API socket at path=%s',
-            config['api']['socket_path_api'],
-        )
-        raise
 
-    traffic_monitor_task = asyncio.create_task(
-        run_periodic_job(
-            traffic_monitor.poll,
-            traffic_interval,
-            'periodic interface traffic observation',
-        )
-    )
-    loop = asyncio.get_event_loop()
-    for signal_num in (signal.SIGTERM, signal.SIGINT, signal.SIGQUIT):
-        loop.add_signal_handler(
-            signal_num,
-            partial(
-                handle_signal,
-                [
-                    namespace_watch_task,
-                    node_watch_task,
-                    vrf_domain_watch_task,
-                    vrfnodeconfig_watch_task,
-                    vrfroutingpolicy_watch_task,
-                    cniconfigselection_watch_task,
-                    address_pool_gc_task,
-                    vrf_periodic_task,
-                    traffic_monitor_task,
-                    *policy_tasks,
-                ],
-                signal_num,
+        start_task(
+            'periodic:interface-traffic',
+            run_periodic_job(
+                traffic_monitor.poll,
+                traffic_interval,
+                'periodic interface traffic observation',
             ),
         )
-    try:
-        await asyncio.gather(
-            namespace_watch_task,
-            node_watch_task,
-            vrf_domain_watch_task,
-            vrfnodeconfig_watch_task,
-            vrfroutingpolicy_watch_task,
-            cniconfigselection_watch_task,
-            address_pool_gc_task,
-            vrf_periodic_task,
-            traffic_monitor_task,
-            *policy_tasks,
-        )
+        await asyncio.wait(tasks.values(), return_when=asyncio.FIRST_COMPLETED)
+        raise_if_task_stopped(tasks)
     finally:
-        for task in policy_tasks:
+        ready.clear()
+        for signal_num in registered_signals:
+            loop.remove_signal_handler(signal_num)
+        for server in servers:
+            server.close()
+        if fd_receiver is not None:
+            loop.remove_reader(fd_receiver.fileno())
+            fd_receiver.close()
+        for task in tasks.values():
             task.cancel()
-        namespace_watch_task.cancel()
-        node_watch_task.cancel()
-        vrf_domain_watch_task.cancel()
-        vrfnodeconfig_watch_task.cancel()
-        vrfroutingpolicy_watch_task.cancel()
-        cniconfigselection_watch_task.cancel()
-        address_pool_gc_task.cancel()
-        vrf_periodic_task.cancel()
-        traffic_monitor_task.cancel()
-        readiness_server.close()
-        await readiness_server.wait_closed()
-        with contextlib.suppress(asyncio.CancelledError):
-            await namespace_watch_task
-        with contextlib.suppress(asyncio.CancelledError):
-            await node_watch_task
-        with contextlib.suppress(asyncio.CancelledError):
-            await vrf_domain_watch_task
-        with contextlib.suppress(asyncio.CancelledError):
-            await vrfnodeconfig_watch_task
-        with contextlib.suppress(asyncio.CancelledError):
-            await vrfroutingpolicy_watch_task
-        with contextlib.suppress(asyncio.CancelledError):
-            await cniconfigselection_watch_task
-        with contextlib.suppress(asyncio.CancelledError):
-            await address_pool_gc_task
-        with contextlib.suppress(asyncio.CancelledError):
-            await vrf_periodic_task
-        with contextlib.suppress(asyncio.CancelledError):
-            await traffic_monitor_task
-        for task in policy_tasks:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+        await asyncio.gather(
+            *(server.wait_closed() for server in servers),
+            return_exceptions=True,
+        )
 
 
 def run():
