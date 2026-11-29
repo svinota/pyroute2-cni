@@ -20,6 +20,12 @@ Fixed
 - CM: fixed CNI bootstrap, move the deployment to control plane
 - BGP: refresh peers on node changes
 
+Upgrade notes
+~~~~~~~~~~~~~
+
+- CM now runs on control-plane nodes using the standard
+  ``node-role.kubernetes.io/control-plane: ""`` selector and host networking.
+
 0.3.1 (2026-11-20)
 ------------------
 
