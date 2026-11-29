@@ -1,6 +1,25 @@
 Changelog
 =========
 
+0.3.2 (2026-11-29)
+------------------
+
+Added
+~~~~~
+
+- CRD: CNINodeStatus: report node status conditions
+
+Changed
+~~~~~~~
+
+- Image: change base image from Alpine to Debian Trixie
+
+Fixed
+~~~~~
+
+- CM: fixed CNI bootstrap, move the deployment to control plane
+- BGP: refresh peers on node changes
+
 0.3.1 (2026-11-20)
 ------------------
 
