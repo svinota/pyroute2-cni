@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,30 @@ def test_cni_node_status_conditions(crds):
     ]
     for field in ('reason', 'message', 'lastTransitionTime'):
         assert properties[field] == existing[field]
+
+
+@pytest.mark.parametrize('field', ['uplink', 'systemVRF'])
+@pytest.mark.parametrize(
+    'value,expected',
+    [
+        ('', True),
+        ('eth0', True),
+        ('vrf-42', True),
+        ('1eth0', False),
+        ('eth/0', False),
+        ('eth 0', False),
+    ],
+)
+def test_cni_node_status_summary_name_pattern(crds, field, value, expected):
+    schema = crds['cninodestatuses.cni.pyroute2.org']['spec']['versions'][0][
+        'schema'
+    ]['openAPIV3Schema']
+    summary = schema['properties']['status']['properties']['summary']
+    field_schema = summary['properties'][field]
+    assert field_schema['minLength'] == 0
+    assert field_schema['maxLength'] == 16
+    matches = re.fullmatch(field_schema['pattern'], value) is not None
+    assert matches is expected
 
 
 @pytest.mark.parametrize(
