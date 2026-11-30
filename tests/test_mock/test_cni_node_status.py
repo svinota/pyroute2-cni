@@ -15,7 +15,7 @@ from pyroute2 import NetlinkError
 
 from pyroute2_cni.controllers import base_crd_controller
 from pyroute2_cni.controllers import vrf_controller as vrf
-from pyroute2_cni.crds.vrf_domain import VRFDomain
+from pyroute2_cni.crds.vrf_domain import VRFAttachment, VRFDomain
 from pyroute2_cni.managers import cni_node_status_manager as status_manager
 from pyroute2_cni.managers.cni_node_status_manager import CNINodeStatusManager
 
@@ -121,6 +121,68 @@ def rig(monkeypatch):
 @pytest.fixture
 def domain():
     return VRFDomain('default', 42, 1042, '10.42.0.0', 16, 24, [])
+
+
+@pytest.mark.parametrize(
+    'node_names,interface_name,expected',
+    [
+        ([], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3)),
+        (['node-2'], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3)),
+        (['node-2', 'node-3'], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3)),
+        (
+            ['node-1', 'node-2'],
+            'eth7',
+            vrf.VTEPInfo('eth7', '198.51.100.1', 7),
+        ),
+        (
+            ['node-2', 'node-1'],
+            'eth7',
+            vrf.VTEPInfo('eth7', '198.51.100.1', 7),
+        ),
+        (['node-1'], 'missing0', vrf.VTEPInfo('eth0', '192.0.2.1', 3)),
+    ],
+)
+def test_target_vtep_uses_only_matching_node_config(
+    rig, domain, node_names, interface_name, expected
+):
+    async def links():
+        yield {'ifname': 'eth0', 'index': 3}
+        yield {'ifname': 'eth7', 'index': 7}
+
+    rig.ipr.link.return_value = links()
+    rig.controller.host_ifname = 'eth0'
+    rig.controller.host_src = '192.0.2.1'
+    rig.controller.host_link = 3
+    api = rig.frr.vrf_custom_api
+    api.list_cluster_custom_object.return_value = {
+        'items': [
+            {
+                'metadata': {'name': f'config-{name}'},
+                'spec': {
+                    'nodeRef': {'name': name},
+                    'interfaces': [
+                        {
+                            'name': interface_name,
+                            'local': f'198.51.100.{name.split("-")[-1]}',
+                        }
+                    ],
+                },
+            }
+            for name in node_names
+        ]
+    }
+
+    actual = asyncio.run(
+        rig.controller._fetch_target_vtep_info(
+            domain, VRFAttachment('l3vni', 6042, 4789)
+        )
+    )
+
+    assert actual == expected
+    rig.ipr.link.assert_awaited_once_with('dump')
+    api.list_cluster_custom_object.assert_called_once_with(
+        'cni.pyroute2.org', 'v1alpha1', 'vrfnodeconfigs'
+    )
 
 
 def condition(rig, kind):

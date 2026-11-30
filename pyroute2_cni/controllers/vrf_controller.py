@@ -189,8 +189,9 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
             )
             node_config: VRFNodeConfig | None = None
             for item in response.get('items', []):
-                node_config = parse_vrf_node_config(item)
-                if node_config.node_ref.name == self.node_name:
+                candidate = parse_vrf_node_config(item)
+                if candidate.node_ref.name == self.node_name:
+                    node_config = candidate
                     break
             if node_config is None:
                 raise KeyError('nodeRef')
@@ -213,6 +214,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                         local=item.local,
                         link=links[item.name].get('index'),
                     )
+            raise LookupError('no matching VTEP interface')
         except ApiException as e:
             status = (
                 f'failed to read VRFNodeConfig node={self.node_name} '
