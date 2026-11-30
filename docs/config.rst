@@ -28,7 +28,7 @@ The active file is written under:
 Prerequisites
 -------------
 
-Use CRDs version `0.2` or newer:
+Use CRDs version `0.3` or newer:
 
 .. code-block::
 
