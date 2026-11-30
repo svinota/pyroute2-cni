@@ -469,11 +469,9 @@ async def main(config: ConfigParser) -> None:
                 port=int(config['readiness']['port']),
             )
         )
-        ready.set()
 
         address_pool = AddressPool(node_name, config)
         plugin = load_plugin(config, address_pool)
-        plugin.on_frr_ready = ready.set
         try:
             await plugin.resync()
         except FileNotFoundError as e:
@@ -582,6 +580,8 @@ async def main(config: ConfigParser) -> None:
                 'periodic interface traffic observation',
             ),
         )
+        raise_if_task_stopped(tasks)
+        ready.set()
         await asyncio.wait(tasks.values(), return_when=asyncio.FIRST_COMPLETED)
         raise_if_task_stopped(tasks)
     finally:

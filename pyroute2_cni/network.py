@@ -5,7 +5,7 @@ import struct
 from configparser import ConfigParser
 from dataclasses import asdict, dataclass
 from ipaddress import IPv4Network
-from typing import Any, Callable
+from typing import Any
 
 from kubernetes.client.exceptions import ApiException
 from pyroute2 import AsyncIPRoute, netns, process
@@ -88,7 +88,6 @@ class Plugin(PluginProtocol):
         self.gateway_manager = GatewayManager(config)
         self.address_pool = address_pool
         self.is_control_plane = False
-        self.on_frr_ready: Callable[[], None] | None = None
         self.network_policy_controller = (
             NetworkPolicyController(config, address_pool)
             if config.getboolean(

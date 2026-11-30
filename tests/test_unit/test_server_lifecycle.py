@@ -142,8 +142,13 @@ def test_main_releases_bootstrap_resources_on_resync_failure(
     http_server = MagicMock(spec=asyncio.AbstractServer)
     http_server.wait_closed = AsyncMock()
     readiness = AsyncMock(return_value=http_server)
+
+    async def fail_resync():
+        assert not readiness.call_args.args[0].is_set()
+        raise failure
+
     plugin = MagicMock()
-    plugin.resync = AsyncMock(side_effect=failure)
+    plugin.resync = AsyncMock(side_effect=fail_resync)
     monkeypatch.setattr(
         server, 'run_fd_receiver', AsyncMock(return_value=fd_receiver)
     )
@@ -185,11 +190,13 @@ def test_main_stops_registered_tasks(monkeypatch, config, outcome):
     started: dict[str, asyncio.Task] = {}
     stopped = set()
     add_signal = MagicMock()
+    readiness_at_signal = []
 
     async def watch(queue, ready):
         task = asyncio.current_task()
         started[task.get_name()] = task
         try:
+            assert not readiness.call_args.args[0].is_set()
             if outcome == 'startup-signal':
                 if task.get_name() == 'watch:namespace':
                     callback = add_signal.call_args_list[0].args[1]
@@ -240,14 +247,13 @@ def test_main_stops_registered_tasks(monkeypatch, config, outcome):
     fd_receiver.fileno.return_value = 42
     http_server = MagicMock(spec=asyncio.AbstractServer)
     http_server.wait_closed = AsyncMock()
+    readiness = AsyncMock(return_value=http_server)
     endpoint = MagicMock(spec=asyncio.AbstractServer)
     endpoint.wait_closed = AsyncMock()
     monkeypatch.setattr(
         server, 'run_fd_receiver', AsyncMock(return_value=fd_receiver)
     )
-    monkeypatch.setattr(
-        server, 'run_readiness_server', AsyncMock(return_value=http_server)
-    )
+    monkeypatch.setattr(server, 'run_readiness_server', readiness)
 
     async def run():
         loop = asyncio.get_running_loop()
@@ -256,10 +262,18 @@ def test_main_stops_registered_tasks(monkeypatch, config, outcome):
         monkeypatch.setattr(loop, 'remove_reader', MagicMock())
 
         async def setup_endpoint():
+            assert not readiness.call_args.args[0].is_set()
             if outcome == 'endpoint-failure':
                 raise OSError('endpoint failed')
             callback = add_signal.call_args_list[0].args[1]
-            loop.call_soon(callback)
+
+            def stop():
+                readiness_at_signal.append(
+                    readiness.call_args.args[0].is_set()
+                )
+                callback()
+
+            loop.call_soon(stop)
 
         monkeypatch.setattr(
             server,
@@ -278,6 +292,7 @@ def test_main_stops_registered_tasks(monkeypatch, config, outcome):
             with pytest.raises(asyncio.CancelledError):
                 await server.main(config)
             if outcome == 'signal':
+                assert readiness_at_signal == [True]
                 endpoint.close.assert_called_once_with()
                 endpoint.wait_closed.assert_awaited_once_with()
             else:
@@ -295,6 +310,7 @@ def test_main_stops_registered_tasks(monkeypatch, config, outcome):
         } <= started.keys()
         assert all(task.done() for task in started.values())
         assert stopped == started.keys()
+        assert not readiness.call_args.args[0].is_set()
         http_server.close.assert_called_once_with()
         http_server.wait_closed.assert_awaited_once_with()
         fd_receiver.close.assert_called_once_with()
