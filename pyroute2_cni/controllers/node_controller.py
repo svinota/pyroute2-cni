@@ -80,12 +80,7 @@ class NodeController:
                 logging.info(
                     'Node controller: node=%s event=%s', event_type, name
                 )
-                current_peers = self.frr_manager.refresh_peers(
-                    k8s_client.CoreV1Api()
-                )
-                peer_cleanup = self.frr_manager.peer_cache - current_peers
-                await self.frr_manager.reload({}, peer_cleanup)
-                self.frr_manager.peer_cache = current_peers
+                await self.frr_manager.reload({}, set(), peers_only=True)
         finally:
             stop_event.set()
             worker.join(timeout=5)

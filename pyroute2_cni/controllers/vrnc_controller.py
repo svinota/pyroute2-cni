@@ -4,7 +4,6 @@ from configparser import ConfigParser
 from datetime import datetime, timezone
 from enum import StrEnum
 
-from kubernetes import client as k8s_client
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
 from pyroute2_cni.crds.vrf_node_config import (
     VRFNodeConfig,
@@ -91,10 +90,7 @@ class VRFNodeConfigController(BaseCRDWatchController[VRFNodeConfig]):
         node_name = node_config.name
         logging.info(f'VRFNodeConfig {event_type.value} event: {node_name}')
         self._set_conditions(node_config, False, event_type)
-        current_peers = self.frr_manager.refresh_peers(k8s_client.CoreV1Api())
-        peer_cleanup = self.frr_manager.peer_cache - current_peers
-        await self.frr_manager.reload({}, peer_cleanup)
-        self.frr_manager.peer_cache = current_peers
+        await self.frr_manager.reload({}, set(), peers_only=True)
         self._set_conditions(node_config, True, event_type)
 
     async def ensure(self, node_config: VRFNodeConfig) -> None:

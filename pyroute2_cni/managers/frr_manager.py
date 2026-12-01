@@ -22,7 +22,9 @@ class FRRManager:
         self.output_path = Path('/etc/frr/frr.conf')
         self.vrf_custom_api = k8s_client.CustomObjectsApi()
         self.reload_sock = '/var/run/frr/reload.sock'
-        self.peer_cache: set[str] = set()
+        self._known_peers: set[str] = set()
+        self._applied_peering: tuple[str, frozenset[str]] | None = None
+        self._reload_lock = asyncio.Lock()
         self.router_id: str = config['network']['ipaddr']
 
     @staticmethod
@@ -54,6 +56,7 @@ class FRRManager:
 
     def refresh_peers(self, v1: k8s_client.CoreV1Api) -> set[str]:
         peer_ips: set[str] = set()
+        self.router_id = self.config['network']['ipaddr']
         local_node_name = self.config['network']['node_name']
         node_config = self._get_node_config(local_node_name)
         if node_config is not None:
@@ -94,7 +97,10 @@ class FRRManager:
         )
 
     def render_config(
-        self, vrf_cleanup: dict[int, VRFDomain], peer_cleanup: set[str]
+        self,
+        vrf_cleanup: dict[int, VRFDomain],
+        peer_cleanup: set[str],
+        peers: set[str],
     ) -> str:
         vrf_sections = []
         vrf_router_sections = []
@@ -108,7 +114,6 @@ class FRRManager:
             for k, v in self.vrf_domain_items().items()
             if k not in vrf_cleanup
         }
-        self.peer_cache = self.refresh_peers(k8s_client.CoreV1Api())
         for item in vrfs.values():
             section = (
                 f'router bgp 65000 vrf vrf-{item.vrf}\n'
@@ -135,7 +140,7 @@ class FRRManager:
             vrf_router_sections.append(section)
 
         peer_records = '\n'.join(
-            f' neighbor {peer} peer-group PR2' for peer in self.peer_cache
+            f' neighbor {peer} peer-group PR2' for peer in sorted(peers)
         )
         peer_cleanup_records = '\n'.join(
             f' no neighbor {peer} peer-group PR2'
@@ -152,31 +157,57 @@ class FRRManager:
             vrf_router_sections='\n!\n'.join(vrf_router_sections),
         )
 
-    async def reload(
-        self, vrf_cleanup: dict[int, VRFDomain], peer_cleanup: set[str]
-    ) -> None:
-        if peer_cleanup is None:
-            peer_cleanup = set()
-        self.output_path.write_text(
-            self.render_config(vrf_cleanup, peer_cleanup), encoding='utf-8'
-        )
-        deadline = time.monotonic() + 120
+    async def send_reload_command(self):
         read_timeout = 30
-        while True:
-            try:
-                reader, writer = await asyncio.open_unix_connection(
-                    self.reload_sock
-                )
-            except FileNotFoundError:
-                if time.monotonic() >= deadline:
-                    raise
-                await asyncio.sleep(0.5)
-                continue
-            try:
-                writer.write(b'reload\n')
-                await writer.drain()
-                await asyncio.wait_for(reader.read(64), timeout=read_timeout)
+        reader, writer = await asyncio.open_unix_connection(self.reload_sock)
+        try:
+            writer.write(b'reload\n')
+            await writer.drain()
+            response = await asyncio.wait_for(
+                reader.readline(), timeout=read_timeout
+            )
+            if response != b'OK\n':
+                raise RuntimeError(f'FRR reload failed: {response!r}')
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def reload(
+        self,
+        vrf_cleanup: dict[int, VRFDomain],
+        peer_cleanup: set[str],
+        peers_only: bool = False,
+    ) -> None:
+        async with self._reload_lock:
+            if peer_cleanup is None:
+                peer_cleanup = set()
+            peers = self.refresh_peers(k8s_client.CoreV1Api())
+            desired_peering = (self.router_id, frozenset(peers))
+            if (
+                peers_only
+                and not vrf_cleanup
+                and not peer_cleanup
+                and desired_peering == self._applied_peering
+            ):
                 return
-            finally:
-                writer.close()
-                await writer.wait_closed()
+
+            peer_cleanup = peer_cleanup | (self._known_peers - peers)
+            body = self.render_config(vrf_cleanup, peer_cleanup, peers)
+
+            # A failed attempt may still partially change FRR.
+            self._applied_peering = None
+            self._known_peers.update(peers)
+            self.output_path.write_text(body, encoding='utf-8')
+
+            deadline = time.monotonic() + 120
+            while True:
+                try:
+                    await self.send_reload_command()
+                    self._known_peers = peers
+                    self._applied_peering = desired_peering
+                    return
+                except FileNotFoundError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    await asyncio.sleep(0.5)
+                    continue

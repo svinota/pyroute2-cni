@@ -6,7 +6,7 @@ FRR_CONF=/etc/frr/frr.conf
 read -r cmd
 case "$cmd" in
   reload)
-    vtysh -b "$FRR_CONF"
+    vtysh -b "$FRR_CONF" 1>&2
     echo OK
     ;;
   restart)

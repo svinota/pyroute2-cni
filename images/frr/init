@@ -50,7 +50,7 @@ $FRR_WATCH \
 python3 probe &
 
 while [[ "$STOP" -eq 0 ]]; do
-  socat -u "UNIX-LISTEN:$SOCK,fork,unlink-close" EXEC:/handle-command &
+  socat "UNIX-LISTEN:$SOCK,fork,unlink-close" EXEC:/handle-command &
   SOCAT_PID=$!
   wait "$SOCAT_PID" || true
 done
