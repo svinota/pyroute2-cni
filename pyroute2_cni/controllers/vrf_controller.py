@@ -27,6 +27,8 @@ from pyroute2_cni.managers.firewall_manager import FirewallManager
 from pyroute2_cni.managers.frr_manager import FRRManager
 from pyroute2_cni.managers.gateway_manager import GatewayManager
 
+NETWORKD_CONFIG_PATH = '/host/etc/systemd/networkd.conf'
+
 
 def set_sysctl(config: dict[str, int]) -> None:
     for path, value in config.items():
@@ -72,27 +74,32 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                     f'Default interface=vrf-{config["default"]["vrf"]} '
                     'has not been reconciled'
                 )
-            self.node_status.update(kind, message=message)
-
-    async def _publish_node_status(
-        self,
-        condition_type: str | None = None,
-        status: str = 'Unknown',
-        reason: str = 'Pending',
-        message: str = '',
-        *,
-        uplink: str | None = None,
-        system_vrf: str | None = None,
-    ) -> None:
-        self.node_status.update(
-            condition_type,
-            status,
-            reason,
-            message,
-            uplink=uplink,
-            system_vrf=system_vrf,
+            self.node_status.set_condition(kind, message=message)
+        networkd_config = ConfigParser()
+        networkd_config.read(NETWORKD_CONFIG_PATH)
+        status = 'Unknown'
+        reason = 'NotFound'
+        message = 'networkd.conf: file not found'
+        if os.path.isfile(NETWORKD_CONFIG_PATH):
+            status = 'True'
+            reason = 'OptionDefaultValue'
+            message = 'networkd.conf: config file exists'
+        if networkd_config.has_option(
+            'Network', 'ManageForeignRoutingPolicyRules'
+        ):
+            status = str(
+                networkd_config.getboolean(
+                    'Network', 'ManageForeignRoutingPolicyRules'
+                )
+            )
+            reason = 'OptionFound'
+            message = 'networkd.conf: ManageForeignRoutingPolicyRules value'
+        self.node_status.set_condition(
+            'NetworkdManageForeignRoutingPolicyRules',
+            status=status,
+            reason=reason,
+            message=message,
         )
-        await self.node_status.publish()
 
     async def _refresh_node_status(self, *, uplink: bool = True) -> None:
         try:
@@ -100,16 +107,17 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
             if value not in (0, 1):
                 raise ValueError(f'unexpected ip_forward value: {value}')
         except (OSError, ValueError) as error:
-            await self._publish_node_status(
+            self.node_status.set_condition(
                 'Forwarding', 'Unknown', 'ReadFailed', str(error)
             )
         else:
-            await self._publish_node_status(
+            self.node_status.set_condition(
                 'Forwarding',
                 'True' if value else 'False',
                 'Enabled' if value else 'Disabled',
                 f'net.ipv4.ip_forward={value}',
             )
+            await self.node_status.publish()
         if uplink:
             try:
                 await self._discover_host_if()
@@ -339,22 +347,21 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         )
         if domain.deletion_timestamp:
             if system:
-                await self._publish_node_status(
-                    'SystemVRF',
-                    'False',
-                    'Deleting',
-                    description,
-                    system_vrf='',
+                self.node_status.set_condition(
+                    'SystemVRF', 'False', 'Deleting', description
                 )
+                self.node_status.set_summary('system_vrf', '')
+                await self.node_status.publish()
             await self._finalize_deletion(domain)
             return
         if (
             system
             and self.node_status.condition_status('SystemVRF') == 'Unknown'
         ):
-            await self._publish_node_status(
+            self.node_status.set_condition(
                 'SystemVRF', 'Unknown', 'Reconciling', description
             )
+            await self.node_status.publish()
         try:
             vrf_idx = await self.ensure_vrf(domain)
             bridges: dict[str, int] = {}
@@ -373,21 +380,20 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
             await self.firewall.ensure_vrf_firewall(domain)
         except Exception as error:
             if system:
-                await self._publish_node_status(
+                self.node_status.set_condition(
                     'SystemVRF',
                     'False',
                     'ReconcileFailed',
                     f'{description}: {error}',
                 )
+                await self.node_status.publish()
             raise
         if system:
-            await self._publish_node_status(
-                'SystemVRF',
-                'True',
-                'Reconciled',
-                f'{description} reconciled',
-                system_vrf=domain.vrf_name,
+            self.node_status.set_condition(
+                'SystemVRF', 'True', 'Reconciled', f'{description} reconciled'
             )
+            self.node_status.set_summary('system_vrf', domain.vrf_name)
+            await self.node_status.publish()
 
     async def _finalize_deletion(self, domain: VRFDomain) -> None:
         for attempt in range(30):
@@ -416,12 +422,13 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         domains = self.frr_manager.vrf_domain_items()
         default_vrf = int(self.config['default']['vrf'])
         if default_vrf not in domains:
-            await self._publish_node_status(
+            self.node_status.set_condition(
                 'SystemVRF',
                 'False',
                 'WaitingForDomain',
                 f'Default VRFDomain for vrf-{default_vrf} is missing',
             )
+            await self.node_status.publish()
         for domain in domains.values():
             try:
                 await self.firewall.ensure_vrf_firewall(domain)
@@ -449,12 +456,13 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
 
     async def remove(self, domain: VRFDomain) -> None:
         if domain.vrf == int(self.config['default']['vrf']):
-            await self._publish_node_status(
+            self.node_status.set_condition(
                 'SystemVRF',
                 'False',
                 'Deleting',
                 f'Default VRFDomain={domain.name} is being removed',
             )
+            await self.node_status.publish()
         await self.address_pool.cleanup_domain(domain)
         for attachment in domain.attachments:
             match attachment.kind:
@@ -467,12 +475,13 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         await self.remove_vrf(domain)
         await self.firewall.remove_vrf_firewall(domain)
         if domain.vrf == int(self.config['default']['vrf']):
-            await self._publish_node_status(
+            self.node_status.set_condition(
                 'SystemVRF',
                 'False',
                 'WaitingForDomain',
                 f'Default VRFDomain={domain.name} was removed',
             )
+            await self.node_status.publish()
 
     async def _discover_host_if(self) -> tuple[int, str, str]:
         try:
@@ -497,21 +506,23 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 errno.ENODEV,
                 errno.ESRCH,
             )
-            await self._publish_node_status(
+            self.node_status.set_condition(
                 'Uplink',
                 'False' if unavailable else 'Unknown',
                 'NotFound' if unavailable else 'DiscoveryFailed',
                 f'Route to 1.1.1.1: {error}',
             )
+            await self.node_status.publish()
             raise
-        await self._publish_node_status(
+        self.node_status.set_condition(
             'Uplink',
             'True',
             'Discovered',
             f'Route to 1.1.1.1 uses interface={name} '
             f'ifindex={link} source={source}',
-            uplink=name,
         )
+        self.node_status.set_summary('uplink', name)
+        await self.node_status.publish()
         return link, name, source
 
     async def _discover_host_if_with_retry(
@@ -551,7 +562,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
 
     async def resync(self) -> None:
         logging.info('vrf resync: start')
-        await self._publish_node_status()
+        await self.node_status.publish()
         await self._refresh_node_status(uplink=False)
         try:
             await self.firewall.setup_tables()
@@ -570,19 +581,21 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                         isinstance(error, NetlinkError)
                         and error.code == errno.EOPNOTSUPP
                     )
-                    await self._publish_node_status(
+                    self.node_status.set_condition(
                         'VRF',
                         'False' if unsupported else 'Unknown',
                         'Unsupported' if unsupported else 'ProbeFailed',
                         f'Kernel VRF creation probe failed: {error}',
                     )
+                    await self.node_status.publish()
                     raise
-                await self._publish_node_status(
+                self.node_status.set_condition(
                     'VRF',
                     'True',
                     'Supported',
                     'Kernel VRF creation probe succeeded',
                 )
+                await self.node_status.publish()
                 await ipr.ensure(ipr.link, present=False, index=vrf1['index'])
             logging.info('Trying to calculate host_if')
             await self._discover_host_if_with_retry()
@@ -599,12 +612,13 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
             domains = self.frr_manager.vrf_domain_items()
             default_vrf = int(self.config['default']['vrf'])
             if default_vrf not in domains:
-                await self._publish_node_status(
+                self.node_status.set_condition(
                     'SystemVRF',
                     'False',
                     'WaitingForDomain',
                     f'Default VRFDomain for vrf-{default_vrf} is missing',
                 )
+                await self.node_status.publish()
                 logging.warning(
                     'vrf resync: default VRFDomain vrf-%s missing; '
                     'waiting for CM bootstrap',
@@ -623,23 +637,25 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 domain = domains[vrf]
                 if domain.network is None:
                     if vrf == default_vrf:
-                        await self._publish_node_status(
+                        self.node_status.set_condition(
                             'SystemVRF',
                             'False',
                             'InvalidConfiguration',
                             f'Default VRFDomain={domain.name} has no network',
                         )
+                        await self.node_status.publish()
                     continue
                 logging.info(f'VRFDomain: {domain.vrf}->{domain.network}')
                 logging.info('vrf resync: ensuring domain=%s', domain.name)
                 await self.ensure(domain)
         except Exception as error:
             if self.node_status.condition_status('SystemVRF') == 'Unknown':
-                await self._publish_node_status(
+                self.node_status.set_condition(
                     'SystemVRF',
                     'Unknown',
                     'StartupFailed',
                     f'Default vrf-{self.config["default"]["vrf"]}: {error}',
                 )
+                await self.node_status.publish()
             raise
         logging.info('vrf resync: complete')

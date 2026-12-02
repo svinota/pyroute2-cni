@@ -159,18 +159,29 @@ class FRRManager:
 
     async def send_reload_command(self):
         read_timeout = 30
-        reader, writer = await asyncio.open_unix_connection(self.reload_sock)
-        try:
-            writer.write(b'reload\n')
-            await writer.drain()
-            response = await asyncio.wait_for(
-                reader.readline(), timeout=read_timeout
+        for attempt in range(30):
+            reader, writer = await asyncio.open_unix_connection(
+                self.reload_sock
             )
-            if response != b'OK\n':
-                raise RuntimeError(f'FRR reload failed: {response!r}')
-        finally:
-            writer.close()
-            await writer.wait_closed()
+            try:
+                writer.write(b'reload\n')
+                await writer.drain()
+                response = await asyncio.wait_for(
+                    reader.read(), timeout=read_timeout
+                )
+
+                if response.strip() == b'OK':
+                    return
+                if response.strip() != b'':
+                    raise RuntimeError(f'FRR reload failed: {response!r}')
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+            if attempt < 30:
+                await asyncio.sleep(1)
+
+        raise RuntimeError(f'FRR reload failed: {response!r}')
 
     async def reload(
         self,

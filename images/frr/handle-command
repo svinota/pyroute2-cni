@@ -7,13 +7,13 @@ read -r cmd
 case "$cmd" in
   reload)
     vtysh -b "$FRR_CONF" 1>&2
-    echo OK
+    printf "OK\n"
     ;;
   restart)
     /usr/lib/frr/watchfrr.sh restart bgpd
-    echo OK
+    printf "OK\n"
     ;;
   *)
-    echo ERR unknown command
+    printf "ERR unknown command\n"
     ;;
 esac

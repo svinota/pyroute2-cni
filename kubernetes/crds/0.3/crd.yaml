@@ -590,6 +590,7 @@ spec:
                           - "SystemVRF"
                           - "VXLANReceiveTraffic"
                           - "BGPReceiveTraffic"
+                          - "NetworkdManageForeignRoutingPolicyRules"
                       status:
                         type: string
                         enum:

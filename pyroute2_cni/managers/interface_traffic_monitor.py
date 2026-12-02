@@ -129,9 +129,9 @@ class InterfaceTrafficMonitor:
                 reason = 'BaselinePending'
                 message = 'Waiting for comparable interface counter samples'
 
-            self.node_status.update(
-                kind, status, reason, message, **{summary_field: reason}
-            )
+            self.node_status.set_condition(kind, status, reason, message)
+            self.node_status.set_summary(summary_field, reason)
+            await self.node_status.publish()
 
         # Retain evidence only for counters present and comparable now.
         self._last_received = last_received

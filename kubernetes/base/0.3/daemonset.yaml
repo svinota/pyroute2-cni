@@ -69,7 +69,7 @@ spec:
             port: frr-probe
           periodSeconds: 10
           timeoutSeconds: 2
-          failureThreshold: 10
+          failureThreshold: 2
         volumeMounts:
         - name: frr-run
           mountPath: /var/run/frr

@@ -29,41 +29,23 @@ class CNINodeStatusManager:
     def condition_status(self, condition_type: str) -> str:
         return self._conditions[condition_type].status
 
-    def update(
+    def set_condition(
         self,
-        condition_type: str | None = None,
+        condition_type: str,
         status: str = 'Unknown',
         reason: str = 'Pending',
         message: str = '',
-        *,
-        uplink: str | None = None,
-        system_vrf: str | None = None,
-        vxlan_traffic: str | None = None,
-        bgp_traffic: str | None = None,
     ) -> None:
-        # All producers update this state on the same event loop.
-        if condition_type is not None:
-            self._conditions[condition_type] = CNINodeStatusCondition(
-                type=condition_type,
-                status=status,
-                reason=reason,
-                message=message[:32768],
-                last_transition_time=datetime.now(timezone.utc),
-            )
-        summary_updates = {
-            'uplink': uplink,
-            'system_vrf': system_vrf,
-            'vxlan_traffic': vxlan_traffic,
-            'bgp_traffic': bgp_traffic,
-        }
-        self._summary = replace(
-            self._summary,
-            **{
-                name: value
-                for name, value in summary_updates.items()
-                if value is not None
-            },
+        self._conditions[condition_type] = CNINodeStatusCondition(
+            type=condition_type,
+            status=status,
+            reason=reason,
+            message=message[:32768],
+            last_transition_time=datetime.now(timezone.utc),
         )
+
+    def set_summary(self, kind: str, value: str) -> None:
+        self._summary = replace(self._summary, **{kind: value})
 
     async def publish(self) -> None:
         async with self._lock:
