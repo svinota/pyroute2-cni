@@ -79,6 +79,7 @@ def test_cni_node_status_conditions(crds):
                 'SystemVRF',
                 'VXLANReceiveTraffic',
                 'BGPReceiveTraffic',
+                'NetworkdManageForeignRoutingPolicyRules',
             ],
         },
         'status': {'type': 'string', 'enum': ['True', 'False', 'Unknown']},

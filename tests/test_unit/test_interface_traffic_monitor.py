@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -54,16 +54,20 @@ def test_availability_is_independent_of_counter_values(
     async def run():
         for available_reason in ('BaselinePending', 'NoRecentTraffic'):
             await monitor.poll()
-            for update, available in zip(
-                manager.update.call_args_list[-2:],
+            for condition, summary, field, available in zip(
+                manager.set_condition.call_args_list[-2:],
+                manager.set_summary.call_args_list[-2:],
+                ('vxlan_traffic', 'bgp_traffic'),
                 (vxlan_available, bgp_available),
             ):
                 reason = 'CountersUnavailable'
                 if available:
                     reason = available_reason
-                assert update.args[1:3] == ('Unknown', reason)
+                assert condition.args[1:3] == ('Unknown', reason)
+                assert summary == call(field, reason)
 
     asyncio.run(run())
+    assert manager.publish.await_count == 6
 
 
 @pytest.mark.parametrize(
@@ -99,19 +103,24 @@ def test_counter_observations(monkeypatch, second, status, reason):
 
     async def run():
         await monitor.poll()
-        first = manager.update.call_args_list[0]
+        first = manager.set_condition.call_args_list[0]
         assert first.args[:3] == (
             'VXLANReceiveTraffic',
             'Unknown',
             'BaselinePending',
         )
+        assert manager.set_summary.call_args_list[0] == call(
+            'vxlan_traffic', 'BaselinePending'
+        )
         await monitor.poll()
 
     asyncio.run(run())
-    vxlan = manager.update.call_args_list[-2]
+    vxlan = manager.set_condition.call_args_list[-2]
     assert vxlan.args[:3] == ('VXLANReceiveTraffic', status, reason)
-    assert vxlan.kwargs == {'vxlan_traffic': reason}
-    assert manager.publish.await_count == 2
+    assert manager.set_summary.call_args_list[-2] == call(
+        'vxlan_traffic', reason
+    )
+    assert manager.publish.await_count == 6
 
 
 def test_counter_reading_stub_is_unknown():
@@ -121,8 +130,14 @@ def test_counter_reading_stub_is_unknown():
 
     asyncio.run(monitor.poll())
 
-    for update in manager.update.call_args_list:
-        assert update.args[1:3] == ('Unknown', 'CountersUnavailable')
+    assert manager.set_condition.call_count == 2
+    for condition in manager.set_condition.call_args_list:
+        assert condition.args[1:3] == ('Unknown', 'CountersUnavailable')
+    assert manager.set_summary.call_args_list == [
+        call('vxlan_traffic', 'CountersUnavailable'),
+        call('bgp_traffic', 'CountersUnavailable'),
+    ]
+    assert manager.publish.await_count == 3
 
 
 def test_protocols_are_observed_independently_across_interfaces(monkeypatch):
@@ -151,15 +166,19 @@ def test_protocols_are_observed_independently_across_interfaces(monkeypatch):
         await monitor.poll()
 
     asyncio.run(run())
-    vxlan, bgp = manager.update.call_args_list[-2:]
+    vxlan, bgp = manager.set_condition.call_args_list[-2:]
     assert vxlan.args[:3] == (
         'VXLANReceiveTraffic',
         'Unknown',
         'NoRecentTraffic',
     )
     assert bgp.args[:3] == ('BGPReceiveTraffic', 'True', 'TrafficObserved')
-    assert bgp.kwargs == {'bgp_traffic': 'TrafficObserved'}
+    assert manager.set_summary.call_args_list[-2:] == [
+        call('vxlan_traffic', 'NoRecentTraffic'),
+        call('bgp_traffic', 'TrafficObserved'),
+    ]
     assert bgp.args[3] == 'Receive traffic observed on interfaces: eth8'
+    assert manager.publish.await_count == 6
 
 
 @pytest.mark.parametrize('interruption', [None, {}, OSError('read failed')])
@@ -185,8 +204,13 @@ def test_missing_snapshot_resets_baseline(monkeypatch, interruption):
         await monitor.poll()
 
     asyncio.run(run())
-    for update in manager.update.call_args_list[-2:]:
-        assert update.args[1:3] == ('Unknown', 'BaselinePending')
+    for condition in manager.set_condition.call_args_list[-2:]:
+        assert condition.args[1:3] == ('Unknown', 'BaselinePending')
+    assert manager.set_summary.call_args_list[-2:] == [
+        call('vxlan_traffic', 'BaselinePending'),
+        call('bgp_traffic', 'BaselinePending'),
+    ]
+    assert manager.publish.await_count == 9
 
 
 def test_counter_reading_cancellation_propagates(monkeypatch):
@@ -200,7 +224,9 @@ def test_counter_reading_cancellation_propagates(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(monitor.poll())
 
-    manager.update.assert_not_called()
+    manager.set_condition.assert_not_called()
+    manager.set_summary.assert_not_called()
+    manager.publish.assert_not_called()
     manager.publish.assert_not_awaited()
 
 
@@ -235,10 +261,18 @@ def test_activity_is_retained_until_window_expires(monkeypatch):
             expected_status = 'Unknown'
             if expected_reason == 'TrafficObserved':
                 expected_status = 'True'
-            for update in manager.update.call_args_list[-2:]:
-                assert update.args[1:3] == (expected_status, expected_reason)
+            for condition in manager.set_condition.call_args_list[-2:]:
+                assert condition.args[1:3] == (
+                    expected_status,
+                    expected_reason,
+                )
+            assert manager.set_summary.call_args_list[-2:] == [
+                call('vxlan_traffic', expected_reason),
+                call('bgp_traffic', expected_reason),
+            ]
 
     asyncio.run(run())
+    assert manager.publish.await_count == 15
 
 
 def test_unavailable_protocol_does_not_hide_other_traffic(monkeypatch):
@@ -273,13 +307,16 @@ def test_unavailable_protocol_does_not_hide_other_traffic(monkeypatch):
             ('TrafficObserved', 'TrafficObserved'),
         ):
             await monitor.poll()
-            vxlan, bgp = manager.update.call_args_list[-2:]
+            vxlan, bgp = manager.set_condition.call_args_list[-2:]
             assert vxlan.args[2] == vxlan_reason
-            assert vxlan.kwargs == {'vxlan_traffic': vxlan_reason}
             assert bgp.args[2] == bgp_reason
-            assert bgp.kwargs == {'bgp_traffic': bgp_reason}
+            assert manager.set_summary.call_args_list[-2:] == [
+                call('vxlan_traffic', vxlan_reason),
+                call('bgp_traffic', bgp_reason),
+            ]
 
     asyncio.run(run())
+    assert manager.publish.await_count == 15
 
 
 @pytest.mark.parametrize(
@@ -317,13 +354,22 @@ def test_invalid_sample_clears_recent_activity(
     async def run():
         await monitor.poll()
         await monitor.poll()
-        for update in manager.update.call_args_list[-2:]:
-            assert update.args[1:3] == ('True', 'TrafficObserved')
+        for condition in manager.set_condition.call_args_list[-2:]:
+            assert condition.args[1:3] == ('True', 'TrafficObserved')
+        assert manager.set_summary.call_args_list[-2:] == [
+            call('vxlan_traffic', 'TrafficObserved'),
+            call('bgp_traffic', 'TrafficObserved'),
+        ]
         await monitor.poll()
-        for update in manager.update.call_args_list[-2:]:
-            assert update.args[1:3] == ('Unknown', reason)
+        for condition in manager.set_condition.call_args_list[-2:]:
+            assert condition.args[1:3] == ('Unknown', reason)
+        assert manager.set_summary.call_args_list[-2:] == [
+            call('vxlan_traffic', reason),
+            call('bgp_traffic', reason),
+        ]
 
     asyncio.run(run())
+    assert manager.publish.await_count == 9
 
 
 def test_observation_window_must_be_positive():

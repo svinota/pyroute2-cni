@@ -21,8 +21,11 @@ from pyroute2_cni.managers.cni_node_status_manager import CNINodeStatusManager
 
 
 @pytest.fixture
-def rig(monkeypatch):
+def rig(monkeypatch, tmp_path):
     monkeypatch.setenv('NODE_NAME', 'node-1')
+    monkeypatch.setattr(
+        vrf, 'NETWORKD_CONFIG_PATH', str(tmp_path / 'networkd.conf')
+    )
     config = ConfigParser()
     config.read_dict({'default': {'vrf': '42'}})
     api = MagicMock(spec=CustomObjectsApi)
@@ -89,6 +92,12 @@ def rig(monkeypatch):
     firewall.remove_vrf_firewall = AsyncMock()
     monkeypatch.setattr(vrf, 'FirewallManager', lambda config: firewall)
     monkeypatch.setattr(vrf, 'GatewayManager', MagicMock())
+    nodes_api = MagicMock()
+    nodes_api.list_node.return_value.items = [
+        SimpleNamespace(metadata=SimpleNamespace(name=name, uid=uid))
+        for name, uid in [('node-2', 'uid-2'), ('node-1', 'uid-1')]
+    ]
+    monkeypatch.setattr(vrf.k8s_client, 'CoreV1Api', lambda: nodes_api)
     pool = MagicMock()
     pool.cleanup_domain = AsyncMock()
     pool._node_block_items.return_value = []
@@ -115,6 +124,7 @@ def rig(monkeypatch):
     state.ipr = ipr
     state.read = read
     state.writer = writer
+    state.nodes_api = nodes_api
     return state
 
 
@@ -201,21 +211,175 @@ def test_constructor_requires_node_name(rig, monkeypatch):
         )
 
 
+def test_constructor_allocates_node_ids(rig):
+    rig.nodes_api.list_node.assert_called_once_with()
+    assert rig.controller.node_uid == 'uid-1'
+    assert rig.controller.node_id_allocations == vrf.allocate_node_ids(
+        ['uid-1', 'uid-2']
+    )
+
+
+@pytest.mark.parametrize(
+    'nodes',
+    [
+        [],
+        [SimpleNamespace(metadata=None)],
+        [SimpleNamespace(metadata=SimpleNamespace(name='node-1', uid=None))],
+    ],
+)
+def test_constructor_requires_own_node(rig, nodes):
+    rig.nodes_api.list_node.return_value.items = nodes
+    with pytest.raises(RuntimeError, match='node node-1 not found'):
+        vrf.VRFController(
+            rig.config, rig.pool, rig.frr, rig.controller.node_status
+        )
+
+
+def test_constructor_skips_nodes_without_uid(rig):
+    rig.nodes_api.list_node.return_value.items.extend(
+        [
+            SimpleNamespace(metadata=None),
+            SimpleNamespace(metadata=SimpleNamespace(name='node-3', uid=None)),
+        ]
+    )
+    controller = vrf.VRFController(
+        rig.config, rig.pool, rig.frr, rig.controller.node_status
+    )
+    assert controller.node_id_allocations == rig.controller.node_id_allocations
+
+
+@pytest.mark.parametrize('prefix', ['l2', 'l3'])
+@pytest.mark.parametrize(
+    'node_hash,vni,expected_mac',
+    [
+        (0x1234, 0x56789A, '02:12:34:56:78:9a'),
+        (0, 1, '02:00:00:00:00:01'),
+        (0xFFFF, 0xFFFFFF, '02:ff:ff:ff:ff:ff'),
+    ],
+)
+@pytest.mark.parametrize(
+    'current_mac', [None, '02:00:00:00:00:00', 'matching']
+)
+def test_ensure_vni_reconciles_bridge_mac(
+    rig, domain, prefix, node_hash, vni, expected_mac, current_mac
+):
+    br_ifname = f'{prefix}br-{domain.vrf}'
+    rig.controller.node_id_allocations[rig.controller.node_uid] = node_hash
+
+    async def links():
+        if current_mac is not None:
+            yield {
+                'ifname': br_ifname,
+                'index': 101,
+                'address': (
+                    expected_mac if current_mac == 'matching' else current_mac
+                ),
+            }
+
+    rig.ipr.link.return_value = links()
+    rig.pool.allocate = AsyncMock()
+    rig.controller.gateway_manager.ensure = AsyncMock()
+    vtep = vrf.VTEPInfo('eth0', '192.0.2.1', 7)
+    rig.controller._fetch_target_vtep_info = AsyncMock(return_value=vtep)
+    rig.controller._fetch_existing_vtep_info = AsyncMock(
+        return_value=(102, vtep)
+    )
+
+    result = asyncio.run(
+        rig.controller.ensure_vni(
+            domain, VRFAttachment(f'{prefix}vni', vni, 4789), prefix, 42
+        )
+    )
+
+    assert result == 101
+    if current_mac is None:
+        rig.ipr.ensure.assert_awaited_once_with(
+            rig.ipr.link,
+            present=True,
+            ifname=br_ifname,
+            kind='bridge',
+            address=expected_mac,
+            state='up',
+        )
+    else:
+        rig.ipr.ensure.assert_not_awaited()
+    mac_updates = [
+        update
+        for update in rig.ipr.link.await_args_list
+        if 'address' in update.kwargs
+    ]
+    assert mac_updates == (
+        [call('set', index=101, address=expected_mac)]
+        if current_mac not in (None, 'matching')
+        else []
+    )
+
+
 def test_initial_conditions_are_unknown(rig):
     assert rig.controller.node_name == 'node-1'
     rig.api.get_cluster_custom_object.assert_not_called()
-    asyncio.run(rig.controller._publish_node_status())
+    asyncio.run(rig.controller.node_status.publish())
     assert [item['type'] for item in rig.obj['status']['conditions']] == [
         'VRF',
         'Forwarding',
         'Uplink',
         'SystemVRF',
+        'NetworkdManageForeignRoutingPolicyRules',
     ]
-    for item in rig.obj['status']['conditions']:
+    for kind in ('VRF', 'Forwarding', 'Uplink', 'SystemVRF'):
+        item = condition(rig, kind)
         assert item['status'] == 'Unknown'
         assert item['reason'] == 'Pending'
         assert item['lastTransitionTime']
+    networkd = condition(rig, 'NetworkdManageForeignRoutingPolicyRules')
+    assert (networkd['status'], networkd['reason'], networkd['message']) == (
+        'Unknown',
+        'NotFound',
+        'networkd.conf: file not found',
+    )
+    assert networkd['lastTransitionTime']
     assert 'vrf-42' in condition(rig, 'SystemVRF')['message']
+
+
+@pytest.mark.parametrize(
+    'contents,status,reason,message',
+    [
+        (None, 'Unknown', 'NotFound', 'networkd.conf: file not found'),
+        (
+            '',
+            'True',
+            'OptionDefaultValue',
+            'networkd.conf: config file exists',
+        ),
+        (
+            '[Network]\nManageForeignRoutingPolicyRules=true\n',
+            'True',
+            'OptionFound',
+            'networkd.conf: ManageForeignRoutingPolicyRules value',
+        ),
+        (
+            '[Network]\nManageForeignRoutingPolicyRules=false\n',
+            'False',
+            'OptionFound',
+            'networkd.conf: ManageForeignRoutingPolicyRules value',
+        ),
+    ],
+)
+def test_constructor_observes_networkd(rig, contents, status, reason, message):
+    if contents is not None:
+        vrf.Path(vrf.NETWORKD_CONFIG_PATH).write_text(contents)
+    vrf.VRFController(
+        rig.config, rig.pool, rig.frr, rig.controller.node_status
+    )
+    rig.api.get_cluster_custom_object.assert_not_called()
+    asyncio.run(rig.controller.node_status.publish())
+    observed = condition(rig, 'NetworkdManageForeignRoutingPolicyRules')
+    assert (observed['status'], observed['reason'], observed['message']) == (
+        status,
+        reason,
+        message,
+    )
+    assert observed['lastTransitionTime']
 
 
 def test_status_transitions_messages_and_noop(rig, monkeypatch):
@@ -224,29 +388,26 @@ def test_status_transitions_messages_and_noop(rig, monkeypatch):
     monkeypatch.setattr(status_manager, 'datetime', clock)
 
     async def run():
-        await rig.controller._publish_node_status(
-            'VRF', 'True', 'Supported', 'ok'
-        )
+        manager = rig.controller.node_status
+        manager.set_condition('VRF', 'True', 'Supported', 'ok')
+        await manager.publish()
         first = deepcopy(condition(rig, 'VRF'))
-        await rig.controller._publish_node_status(
-            'VRF', 'True', 'Supported', 'ok'
-        )
+        manager.set_condition('VRF', 'True', 'Supported', 'ok')
+        await manager.publish()
         assert rig.api.patch_cluster_custom_object_status.call_count == 1
         clock.now.return_value = datetime(2026, 1, 2, tzinfo=timezone.utc)
-        await rig.controller._publish_node_status(
-            'VRF', 'True', 'Supported', 'new'
-        )
+        manager.set_condition('VRF', 'True', 'Supported', 'new')
+        await manager.publish()
         updated = condition(rig, 'VRF')
         assert updated['lastTransitionTime'] == first['lastTransitionTime']
         assert (updated['reason'], updated['message']) == ('Supported', 'new')
-        await rig.controller._publish_node_status(
-            'VRF', 'False', 'Unsupported'
-        )
+        manager.set_condition('VRF', 'False', 'Unsupported')
+        await manager.publish()
         assert condition(rig, 'VRF')['lastTransitionTime'] == (
             clock.now.return_value.isoformat()
         )
         assert condition(rig, 'VRF')['status'] == 'False'
-        await rig.controller._publish_node_status()
+        await manager.publish()
         assert rig.api.patch_cluster_custom_object_status.call_count == 3
 
     asyncio.run(run())
@@ -254,18 +415,19 @@ def test_status_transitions_messages_and_noop(rig, monkeypatch):
 
 
 def test_status_message_is_bounded(rig):
-    asyncio.run(
-        rig.controller._publish_node_status('VRF', message='x' * 40000)
-    )
+    rig.controller.node_status.set_condition('VRF', message='x' * 40000)
+    asyncio.run(rig.controller.node_status.publish())
     assert condition(rig, 'VRF')['message'] == 'x' * 32768
 
 
 def test_status_summary_change_is_published(rig):
     async def run():
-        await rig.controller._publish_node_status()
+        manager = rig.controller.node_status
+        await manager.publish()
         before = deepcopy(rig.obj['status']['conditions'])
-        rig.controller.node_status.update(uplink='eth7', system_vrf='vrf-42')
-        await rig.controller._publish_node_status()
+        manager.set_summary('uplink', 'eth7')
+        manager.set_summary('system_vrf', 'vrf-42')
+        await manager.publish()
         assert rig.api.patch_cluster_custom_object_status.call_count == 2
         assert rig.obj['status']['summary'] == {
             'uplink': 'eth7',
@@ -274,7 +436,7 @@ def test_status_summary_change_is_published(rig):
             'bgpTraffic': '',
         }
         assert rig.obj['status']['conditions'] == before
-        await rig.controller._publish_node_status()
+        await manager.publish()
         assert rig.api.patch_cluster_custom_object_status.call_count == 2
 
     asyncio.run(run())
@@ -286,10 +448,13 @@ def test_status_reason_change_preserves_transition_time(rig, monkeypatch):
     monkeypatch.setattr(status_manager, 'datetime', clock)
 
     async def run():
-        await rig.controller._publish_node_status('VRF', reason='Pending')
+        manager = rig.controller.node_status
+        manager.set_condition('VRF', reason='Pending')
+        await manager.publish()
         before = deepcopy(condition(rig, 'VRF'))
         clock.now.return_value = datetime(2026, 1, 2, tzinfo=timezone.utc)
-        await rig.controller._publish_node_status('VRF', reason='ProbeFailed')
+        manager.set_condition('VRF', reason='ProbeFailed')
+        await manager.publish()
         assert condition(rig, 'VRF')['reason'] == 'ProbeFailed'
         assert condition(rig, 'VRF')['lastTransitionTime'] == (
             before['lastTransitionTime']
@@ -300,12 +465,11 @@ def test_status_reason_change_preserves_transition_time(rig, monkeypatch):
 
 def test_status_creates_and_recreates_deleted_object(rig):
     rig.obj = None
-    asyncio.run(
-        rig.controller._publish_node_status('VRF', 'True', 'Supported')
-    )
+    rig.controller.node_status.set_condition('VRF', 'True', 'Supported')
+    asyncio.run(rig.controller.node_status.publish())
     assert condition(rig, 'VRF')['status'] == 'True'
     rig.obj = None
-    asyncio.run(rig.controller._publish_node_status())
+    asyncio.run(rig.controller.node_status.publish())
     assert condition(rig, 'VRF')['status'] == 'True'
     assert rig.api.create_cluster_custom_object.call_count == 2
     assert rig.api.patch_cluster_custom_object_status.call_count == 2
@@ -319,9 +483,8 @@ def test_status_create_conflict_refetches(rig):
         raise ApiException(status=409)
 
     rig.api.create_cluster_custom_object.side_effect = conflict
-    asyncio.run(
-        rig.controller._publish_node_status('Uplink', 'True', 'Discovered')
-    )
+    rig.controller.node_status.set_condition('Uplink', 'True', 'Discovered')
+    asyncio.run(rig.controller.node_status.publish())
     assert rig.api.get_cluster_custom_object.call_count == 2
     assert condition(rig, 'Uplink')['status'] == 'True'
     body = rig.api.patch_cluster_custom_object_status.call_args.args[4]
@@ -345,13 +508,12 @@ def test_publication_errors_are_nonfatal_and_retried(
     operation = getattr(rig.api, method)
     original = operation.side_effect
     operation.side_effect = ApiException(status=status)
-    asyncio.run(
-        rig.controller._publish_node_status('VRF', 'True', 'Supported')
-    )
+    rig.controller.node_status.set_condition('VRF', 'True', 'Supported')
+    asyncio.run(rig.controller.node_status.publish())
     assert rig.controller.node_status.condition_status('VRF') == 'True'
     assert 'failed to publish CNINodeStatus node=node-1' in caplog.text
     operation.side_effect = original
-    asyncio.run(rig.controller._publish_node_status())
+    asyncio.run(rig.controller.node_status.publish())
     assert condition(rig, 'VRF')['status'] == 'True'
     assert operation.call_count == 2
 
@@ -373,6 +535,14 @@ def test_forwarding_is_observed_without_setting(
     rig.read.return_value = value
     rig.read.side_effect = error
     asyncio.run(rig.controller._refresh_node_status(uplink=False))
+    if reason == 'ReadFailed':
+        assert rig.controller.node_status.condition_status('Forwarding') == (
+            'Unknown'
+        )
+        rig.api.get_cluster_custom_object.assert_not_called()
+        rig.api.patch_cluster_custom_object_status.assert_not_called()
+        asyncio.run(rig.controller.node_status.publish())
+    rig.api.patch_cluster_custom_object_status.assert_called_once()
     observed = condition(rig, 'Forwarding')
     assert (observed['status'], observed['reason']) == (status, reason)
     assert observed['message']
@@ -493,9 +663,16 @@ def test_resync_probes_vrf_once_and_does_not_enable_forwarding(rig):
     first = rig.api.patch_cluster_custom_object_status.call_args_list[0].args[
         4
     ]
-    assert all(
-        item['status'] == 'Unknown' for item in first['status']['conditions']
-    )
+    assert {
+        item['type']: (item['status'], item['reason'])
+        for item in first['status']['conditions']
+    } == {
+        'VRF': ('Unknown', 'Pending'),
+        'Forwarding': ('Unknown', 'Pending'),
+        'Uplink': ('Unknown', 'Pending'),
+        'SystemVRF': ('Unknown', 'Pending'),
+        'NetworkdManageForeignRoutingPolicyRules': ('Unknown', 'NotFound'),
+    }
 
 
 @pytest.mark.parametrize(
@@ -597,21 +774,21 @@ def test_reporting_failures_preserve_networking_outcome(
 
 def test_multiple_monitors_preserve_each_others_observations(rig):
     async def run():
-        await rig.controller._publish_node_status(
-            'Uplink', 'True', 'Discovered', uplink='eth7'
-        )
-        rig.controller.node_status.update(
+        manager = rig.controller.node_status
+        manager.set_condition('Uplink', 'True', 'Discovered')
+        manager.set_summary('uplink', 'eth7')
+        await manager.publish()
+        manager.set_condition(
             'VXLANReceiveTraffic',
             'True',
             'TrafficObserved',
             'Receive traffic observed on interfaces: eth7',
-            vxlan_traffic='TrafficObserved',
         )
-        await rig.controller.node_status.publish()
+        manager.set_summary('vxlan_traffic', 'TrafficObserved')
+        await manager.publish()
         traffic = deepcopy(condition(rig, 'VXLANReceiveTraffic'))
-        await rig.controller._publish_node_status(
-            'Forwarding', 'True', 'Enabled'
-        )
+        manager.set_condition('Forwarding', 'True', 'Enabled')
+        await manager.publish()
         assert condition(rig, 'VXLANReceiveTraffic') == traffic
         assert condition(rig, 'Uplink')['status'] == 'True'
         assert condition(rig, 'Forwarding')['status'] == 'True'
@@ -641,12 +818,10 @@ def test_update_during_publication_is_in_next_snapshot(rig):
         first = asyncio.create_task(manager.publish())
         try:
             await asyncio.wait_for(started.wait(), timeout=5)
-            manager.update(
-                'VXLANReceiveTraffic',
-                'True',
-                'TrafficObserved',
-                vxlan_traffic='TrafficObserved',
+            manager.set_condition(
+                'VXLANReceiveTraffic', 'True', 'TrafficObserved'
             )
+            manager.set_summary('vxlan_traffic', 'TrafficObserved')
             second = asyncio.create_task(manager.publish())
         finally:
             release.set()

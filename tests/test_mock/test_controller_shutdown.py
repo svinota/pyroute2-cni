@@ -3,7 +3,7 @@ import threading
 import time
 from configparser import ConfigParser
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -16,6 +16,7 @@ from pyroute2_cni.controllers import (
     node_controller,
     watch_helper,
 )
+from pyroute2_cni.crds.cni_config import CNIConfig
 from pyroute2_cni.crds.cni_config_selection import (
     CNIConfigSelection,
     CNIConfigSelectionActiveRef,
@@ -74,11 +75,14 @@ def test_reconcile_retry_can_be_cancelled(reconcile_case, monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(exercise())
-    assert api.list_cluster_custom_object.call_count == 1
-    assert api.list_cluster_custom_object.call_args.kwargs == {
-        '_request_timeout': 5
-    }
+    api.list_cluster_custom_object.assert_called_once_with(
+        'cni.pyroute2.org', 'v1alpha1', 'cniconfigs'
+    )
+    api.get_cluster_custom_object.assert_not_called()
     api.patch_namespaced_custom_object_status.assert_not_called()
+    if args:
+        controller._write_config.assert_not_called()
+        controller._remove_config.assert_not_called()
 
 
 def test_reconcile_retries_successfully(reconcile_case, monkeypatch):
@@ -97,19 +101,42 @@ def test_reconcile_retries_successfully(reconcile_case, monkeypatch):
     sleep = AsyncMock()
     monkeypatch.setattr(module, 'asyncio', SimpleNamespace(sleep=sleep))
 
-    asyncio.run(controller.reconcile(*args))
+    result = asyncio.run(controller.reconcile(*args))
 
     sleep.assert_awaited_once_with(1)
-    assert api.list_cluster_custom_object.call_count == 2
+    assert api.list_cluster_custom_object.call_args_list == [
+        call('cni.pyroute2.org', 'v1alpha1', 'cniconfigs'),
+        call('cni.pyroute2.org', 'v1alpha1', 'cniconfigs'),
+    ]
     if args:
-        controller._write_config.assert_called_once()
+        assert result is None
+        controller._write_config.assert_called_once_with(
+            CNIConfig(
+                name='active',
+                generation=0,
+                enabled=False,
+                priority=0,
+                file_name='10-active.conflist',
+                plugins=[],
+                status=None,
+            )
+        )
+        controller._remove_config.assert_not_called()
+        api.get_cluster_custom_object.assert_not_called()
+        api.patch_namespaced_custom_object_status.assert_not_called()
     else:
-        assert api.get_cluster_custom_object.call_args.kwargs == {
-            '_request_timeout': 5
-        }
-        assert api.patch_namespaced_custom_object_status.call_args.kwargs == {
-            '_request_timeout': 5
-        }
+        assert result == 1
+        api.get_cluster_custom_object.assert_called_once_with(
+            'cni.pyroute2.org', 'v1alpha1', 'cniconfigselections', 'default'
+        )
+        api.patch_namespaced_custom_object_status.assert_called_once_with(
+            'cni.pyroute2.org',
+            'v1alpha1',
+            '',
+            'cniconfigs',
+            'active',
+            {'status': {'active': True}},
+        )
 
 
 @pytest.mark.parametrize(
