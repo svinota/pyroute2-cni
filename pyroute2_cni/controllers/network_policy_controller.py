@@ -315,7 +315,10 @@ class NetworkPolicyController:
         def worker(name, list_fn):
             def relist():
                 response = list_fn()
-                loop.call_soon_threadsafe(queue.put_nowait, ('RESYNC', None))
+                if not stop.is_set():
+                    loop.call_soon_threadsafe(
+                        queue.put_nowait, ('RESYNC', None)
+                    )
                 if isinstance(response, dict):
                     return response['metadata']['resourceVersion']
                 return response.metadata.resource_version
@@ -340,7 +343,8 @@ class NetworkPolicyController:
             except Exception:
                 logging.exception('networkpolicy: %s watcher failed', name)
             finally:
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+                if not stop.is_set():
+                    loop.call_soon_threadsafe(queue.put_nowait, None)
 
         workers = [
             threading.Thread(target=worker, args=source, daemon=True)
@@ -371,7 +375,10 @@ class NetworkPolicyController:
         finally:
             stop.set()
             await asyncio.gather(
-                *(asyncio.to_thread(thread.join, 35) for thread in workers)
+                *(
+                    asyncio.to_thread(thread.join, timeout=5)
+                    for thread in workers
+                )
             )
 
     async def replace_table(self, batch):

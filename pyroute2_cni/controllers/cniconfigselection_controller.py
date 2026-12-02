@@ -1,7 +1,7 @@
+import asyncio
 import json
 import logging
 import re
-import time
 from configparser import ConfigParser
 from pathlib import Path
 
@@ -115,7 +115,7 @@ class CNIConfigSelectionController(BaseCRDWatchController[CNIConfigSelection]):
                 logging.exception(
                     'CNIConfigSelection reconcile failed attempt=%s', attempt
                 )
-                time.sleep(1)
+                await asyncio.sleep(1)
 
     def _write_config(self, config: CNIConfig) -> None:
         self.cni_config_dir.mkdir(parents=True, exist_ok=True)

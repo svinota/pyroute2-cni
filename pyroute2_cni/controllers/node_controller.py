@@ -83,4 +83,4 @@ class NodeController:
                 await self.frr_manager.reload({}, set(), peers_only=True)
         finally:
             stop_event.set()
-            worker.join(timeout=5)
+            await asyncio.to_thread(worker.join, timeout=5)

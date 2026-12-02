@@ -1,5 +1,5 @@
+import asyncio
 import logging
-import time
 from configparser import ConfigParser
 
 from kubernetes.client.exceptions import ApiException
@@ -204,7 +204,7 @@ class CNIConfigController(BaseCRDWatchController[CNIConfig]):
                 return listed_count
             except Exception as e:
                 logging.error('CNIConfig reconcile failed: %s', e)
-                time.sleep(1)
+                await asyncio.sleep(1)
 
     async def ensure(self, cniconfig: CNIConfig) -> None:
         logging.info(f'CNIConfig ADD/MODIFY event: {cniconfig.name}')

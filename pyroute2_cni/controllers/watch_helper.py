@@ -28,7 +28,8 @@ def run_watch_loop(
             k8s_config.load_incluster_config()  # type: ignore[attr-defined]
         except Exception as e:
             logging.error(f'error starting {watch_name} watch: {e}')
-            loop.call_soon_threadsafe(queue.put_nowait, None)
+            if not stop_event.is_set():
+                loop.call_soon_threadsafe(queue.put_nowait, None)
             return
 
     watcher = k8s_watch.Watch()
@@ -76,7 +77,8 @@ def run_watch_loop(
                 )
     finally:
         watcher.stop()
-        loop.call_soon_threadsafe(queue.put_nowait, None)
+        if not stop_event.is_set():
+            loop.call_soon_threadsafe(queue.put_nowait, None)
 
 
 def _update_resource_version(current: str, obj: Any) -> str:
