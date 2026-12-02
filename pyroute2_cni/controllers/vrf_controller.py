@@ -1,5 +1,6 @@
 import asyncio
 import errno
+import hashlib
 import logging
 import os
 from configparser import ConfigParser
@@ -10,6 +11,7 @@ from pathlib import Path
 from kubernetes.client.exceptions import ApiException
 from pyroute2 import AsyncIPRoute, NetlinkError
 
+from kubernetes import client as k8s_client
 from pyroute2_cni.address_pool import AddressPool
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
 from pyroute2_cni.controllers.errors import is_transient_error
@@ -28,6 +30,7 @@ from pyroute2_cni.managers.frr_manager import FRRManager
 from pyroute2_cni.managers.gateway_manager import GatewayManager
 
 NETWORKD_CONFIG_PATH = '/host/etc/systemd/networkd.conf'
+MAX_NODE_ID = 1 << 16
 
 
 def set_sysctl(config: dict[str, int]) -> None:
@@ -41,6 +44,44 @@ class VTEPInfo:
     ifname: str
     local: str
     link: int
+
+
+def hash_node_uid(uid: str, salt: int = 0) -> int:
+    """Return a deterministic 16-bit hash of a Kubernetes Node UID."""
+    payload = f"{uid}:{salt}".encode("utf-8")
+
+    digest = hashlib.blake2b(payload, digest_size=2).digest()
+
+    return int.from_bytes(digest, byteorder="big")
+
+
+def allocate_node_ids(node_uids: list[str]) -> dict[str, int]:
+    """
+    Allocate unique deterministic 16-bit IDs.
+
+    The same set of UIDs always produces the same allocation,
+    regardless of input order.
+    """
+    unique_uids = sorted(set(node_uids))
+
+    if len(unique_uids) > MAX_NODE_ID:
+        raise ValueError("16-bit Node ID space exhausted")
+
+    allocated: dict[str, int] = {}
+    used_ids: set[int] = set()
+
+    for uid in unique_uids:
+        for salt in range(MAX_NODE_ID):
+            candidate = hash_node_uid(uid, salt)
+
+            if candidate not in used_ids:
+                allocated[uid] = candidate
+                used_ids.add(candidate)
+                break
+        else:
+            raise RuntimeError(f"Unable to allocate Node ID for {uid}")
+
+    return allocated
 
 
 class VRFController(BaseCRDWatchController[VRFDomain]):
@@ -67,6 +108,22 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         self.node_name = os.environ.get('NODE_NAME', '')
         if not self.node_name:
             raise RuntimeError('node name is not set')
+        nodes = list(k8s_client.CoreV1Api().list_node().items)
+        self.node_uid = ''
+        for node in nodes:
+            metadata = node.metadata
+            if metadata is not None and metadata.name == self.node_name:
+                self.node_uid = metadata.uid or ''
+                break
+        if not self.node_uid:
+            raise RuntimeError(f'node {self.node_name} not found in node list')
+        self.node_id_allocations = allocate_node_ids(
+            [
+                node.metadata.uid
+                for node in nodes
+                if node.metadata is not None and node.metadata.uid is not None
+            ]
+        )
         for kind in ('VRF', 'Forwarding', 'Uplink', 'SystemVRF'):
             message = 'Observation has not completed'
             if kind == 'SystemVRF':
@@ -248,6 +305,12 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
     ) -> int:
         vx_ifname = f'{prefix}vx-{attachment.vni}'
         br_ifname = f'{prefix}br-{domain.vrf}'
+        node_hash = self.node_id_allocations[self.node_uid]
+        bridge_mac = (
+            b'\x02'
+            + node_hash.to_bytes(2, 'big')
+            + attachment.vni.to_bytes(3, 'big')
+        ).hex(':')
         logging.info(f'ensure attachment: {attachment}')
         br_idx = 0
         async with AsyncIPRoute() as ipr:
@@ -260,9 +323,15 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                     present=True,
                     ifname=br_ifname,
                     kind='bridge',
+                    address=bridge_mac,
                     state='up',
                 )
             )[0].get('index')
+            if (
+                br_ifname in links
+                and links[br_ifname].get('address') != bridge_mac
+            ):
+                await ipr.link('set', index=br_idx, address=bridge_mac)
             prefix = domain.prefix or str(self.config['default']['prefix'])
             prefixlen = domain.prefixlen or int(
                 self.config['default']['prefixlen']

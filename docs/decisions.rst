@@ -43,6 +43,10 @@ Index
      - Title
      - Status
      - Implementation
+   * - :ref:`20261202-01 <decision-20261202-01>`
+     - Deterministic bridge MAC addresses
+     - accepted
+     - implemented
    * - :ref:`20261115-01 <decision-20261115-01>`
      - Enable BGP graceful restart
      - accepted
@@ -109,6 +113,82 @@ Copy this block for new entries.
 
 Entries
 -------
+
+.. _decision-20261202-01:
+
+20261202-01: Deterministic bridge MAC addresses
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:Status: accepted
+:Implementation: implemented
+
+Context
+^^^^^^^
+
+The previous implementation left bridge MAC assignment to the kernel.
+Adding veth ports repeatedly changed bridge MAC addresses, causing FDB
+discrepancies and BGP restarts.
+
+L2 and L3 VNI bridges therefore need explicit, deterministic MAC addresses
+that do not change when veth ports are added.
+
+Decision
+^^^^^^^^
+
+Use the following six-byte layout for both L2 and L3 VNI bridges:
+
+.. code-block:: text
+
+   02 : node ID (2 bytes) : VNI (3 bytes)
+
+The first byte marks a locally administered unicast address. Encode the
+16-bit node ID and 24-bit attachment VNI in network byte order (big-endian).
+For example, node ID ``0x1234`` and VNI ``0x56789a`` produce
+``02:12:34:56:78:9a``.
+
+The two-byte node ID is derived by hashing the Kubernetes node UID
+with collision detection. The same algorithm and the same set of Node UIDs
+produces consistent results across the cluster.
+
+Concurrent changes in cluster membership might lead to node ID drift,
+but it should not prevent the system from starting, since the addresses
+are learned via BGP. We do not require identical node ID allocation maps
+on all nodes; instead we need a reasonable level of MAC uniqueness.
+
+Alternatives considered
+^^^^^^^^^^^^^^^^^^^^^^^
+
+* Kernel-assigned addresses: lead to MAC address changes.
+* Persistent cluster-wide allocation: adds storage and coordination beyond
+  the current startup-snapshot design.
+
+Consequences
+^^^^^^^^^^^^
+
+* The same UID set produces the same allocation regardless of list order.
+  Within that allocation, distinct node IDs and VNIs distinguish bridges.
+* Reconciliation corrects existing MAC addresses, including during upgrade;
+  peers may need to relearn changed addresses.
+* The map is a startup snapshot, not a persistent or continuously refreshed
+  allocation. Membership changes can alter collision resolution after a
+  restart. Controllers using different snapshots are not guaranteed to
+  agree on IDs or avoid collisions across those snapshots.
+* Recreating a Kubernetes Node with a new UID can change its bridge MACs.
+* Initialization requires listing Nodes and finding the local Node UID.
+
+Evidence and references
+^^^^^^^^^^^^^^^^^^^^^^^
+
+* Code: ``pyroute2_cni/controllers/vrf_controller.py``,
+  ``hash_node_uid()``, ``allocate_node_ids()``, and ``ensure_vni()``.
+
+Review trigger
+^^^^^^^^^^^^^^
+
+Revisit if membership changes or mixed startup snapshots cause collisions
+or unwanted MAC changes, if addresses must survive Node UID replacement,
+or if the 16-bit node ID space becomes insufficient.
+
 
 .. _decision-20261115-01:
 
