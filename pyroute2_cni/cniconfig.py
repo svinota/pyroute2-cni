@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import signal
 from configparser import ConfigParser
 from typing import Any
 
@@ -12,11 +13,20 @@ async def main(config: ConfigParser) -> None:
     watch_queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
     ready = asyncio.Event()
     watch_task = asyncio.create_task(controller.watch(watch_queue, ready))
+    loop = asyncio.get_running_loop()
+    main_task = asyncio.current_task()
+    if main_task is None:
+        raise RuntimeError('the main task failure')
+    loop.add_signal_handler(signal.SIGTERM, main_task.cancel)
     try:
         await ready.wait()
         await watch_task
     finally:
         watch_task.cancel()
+        try:
+            await asyncio.gather(watch_task, return_exceptions=True)
+        finally:
+            loop.remove_signal_handler(signal.SIGTERM)
 
 
 def run() -> None:
