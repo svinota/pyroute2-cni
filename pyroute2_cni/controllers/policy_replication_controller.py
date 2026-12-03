@@ -40,7 +40,7 @@ class WatchSource:
 
 def copy_name(replication: PolicyReplication, source: PolicySourceRef) -> str:
     identity = f'{replication.uid}/{source.namespace}/{source.name}'
-    return 'polrep-' + sha256(identity.encode('utf-8')).hexdigest()[:32]
+    return 'replica-' + sha256(identity.encode('utf-8')).hexdigest()[:32]
 
 
 def is_generated(policy: dict[str, Any]) -> bool:
