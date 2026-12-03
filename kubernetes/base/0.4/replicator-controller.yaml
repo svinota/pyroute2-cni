@@ -35,7 +35,7 @@ spec:
           effect: NoSchedule
       containers:
       - name: pyroute2-replicator
-        image: ghcr.io/svinota/pyroute2-cni:0.3.4
+        image: ghcr.io/svinota/pyroute2-cni:0.3.34
         command:
         - /pyroute2-cni/start.sh
         args:
