@@ -1,6 +1,24 @@
 Changelog
 =========
 
+0.4.0 (2026-12-03)
+------------------
+
+Introduce network policies support and replication.
+
+Added
+~~~~~
+
+- CRD: PolicyReplication: replicate NetworkPolicies across namespaces
+- NetworkPolicies: support for the ingress filters
+
+Fixed
+~~~~~
+
+- CNI containers: fixed shutdown
+- Dataplane: fixed bridge MAC address allocation, making the EVPN dataplane
+  more stable
+
 0.3.2 (2026-11-29)
 ------------------
 
