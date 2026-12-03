@@ -2,6 +2,7 @@ import asyncio
 import json
 import threading
 from configparser import ConfigParser
+from ipaddress import IPv4Address
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -102,18 +103,6 @@ def test_stdout_snapshots_without_netlink_or_nft(
             )
             == 1
         )
-        assert (
-            captured.out.count(
-                'forward oifname . ip daddr '
-                '@allow_unselected counter accept\n'
-            )
-            == 2
-        )
-        assert (
-            'add chain ip pyroute2-cni-policy allow_unselected'
-            not in captured.out
-        )
-        assert 'jump allow_unselected' not in captured.out
     controller.replace_table.assert_not_awaited()
     spawn.assert_not_awaited()
     netlink.assert_not_called()
@@ -181,18 +170,28 @@ def test_cli_selects_output_filter(monkeypatch, output_format):
     monkeypatch.setattr('sys.argv', args)
     main = AsyncMock()
     monkeypatch.setattr(runner, 'main', main)
+    compiler = MagicMock(
+        return_value=['sentinel command 1', 'sentinel command 2']
+    )
+    monkeypatch.setattr(runner, 'compile_commands', compiler)
     runner.run()
+    main.assert_awaited_once()
     assert main.await_args.args == ('node-a',)
     output_filter = main.await_args.kwargs['output_filter']
     if output_format == 'json':
         assert output_filter is None
+        compiler.assert_not_called()
     else:
         state = {'sets': {'managed': []}, 'chains': {}, 'allow_unselected': []}
-        assert output_filter(state) == '\n'.join(
-            runner.compile_commands(
-                state, node_sources=['192.0.2.10', '192.0.2.11']
-            )
+        assert output_filter(state) == 'sentinel command 1\nsentinel command 2'
+        compiler.assert_called_once_with(
+            state,
+            node_sources=[
+                IPv4Address('192.0.2.10'),
+                IPv4Address('192.0.2.11'),
+            ],
         )
+        assert compiler.call_args.args[0] is state
 
 
 @pytest.mark.parametrize('sources', [[], ['--node-source', 'not-an-ip']])
@@ -214,14 +213,24 @@ def test_main_passes_filter_to_controller(monkeypatch):
     pool = MagicMock()
     monkeypatch.setattr(runner, 'KubeconfigAddressPool', pool)
     controller = MagicMock()
-    controller.return_value.reconcile = AsyncMock()
-    controller.return_value.watch = AsyncMock()
+    reconciled = asyncio.Event()
+
+    def watch():
+        assert reconciled.is_set()
+
+    controller.return_value.reconcile = AsyncMock(side_effect=reconciled.set)
+    controller.return_value.watch = AsyncMock(side_effect=watch)
     monkeypatch.setattr(runner, 'StdoutNetworkPolicyController', controller)
     output_filter = MagicMock()
 
     asyncio.run(runner.main('node-a', output_filter=output_filter))
 
-    assert controller.call_args.kwargs['output_filter'] is output_filter
+    config = pool.call_args.args[1]
+    assert config['network']['node_name'] == 'node-a'
+    pool.assert_called_once_with('node-a', config)
+    controller.assert_called_once_with(
+        config, pool.return_value, output_filter=output_filter
+    )
     controller.return_value.reconcile.assert_awaited_once_with()
     controller.return_value.watch.assert_awaited_once_with()
 

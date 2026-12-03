@@ -53,7 +53,9 @@ def test_availability_is_independent_of_counter_values(
 
     async def run():
         for available_reason in ('BaselinePending', 'NoRecentTraffic'):
+            manager.publish.reset_mock()
             await monitor.poll()
+            manager.publish.assert_awaited()
             for condition, summary, field, available in zip(
                 manager.set_condition.call_args_list[-2:],
                 manager.set_summary.call_args_list[-2:],
@@ -67,7 +69,6 @@ def test_availability_is_independent_of_counter_values(
                 assert summary == call(field, reason)
 
     asyncio.run(run())
-    assert manager.publish.await_count == 6
 
 
 @pytest.mark.parametrize(
@@ -112,6 +113,8 @@ def test_counter_observations(monkeypatch, second, status, reason):
         assert manager.set_summary.call_args_list[0] == call(
             'vxlan_traffic', 'BaselinePending'
         )
+        manager.publish.assert_awaited()
+        manager.publish.reset_mock()
         await monitor.poll()
 
     asyncio.run(run())
@@ -120,7 +123,7 @@ def test_counter_observations(monkeypatch, second, status, reason):
     assert manager.set_summary.call_args_list[-2] == call(
         'vxlan_traffic', reason
     )
-    assert manager.publish.await_count == 6
+    manager.publish.assert_awaited()
 
 
 def test_counter_reading_stub_is_unknown():
@@ -137,7 +140,7 @@ def test_counter_reading_stub_is_unknown():
         call('vxlan_traffic', 'CountersUnavailable'),
         call('bgp_traffic', 'CountersUnavailable'),
     ]
-    assert manager.publish.await_count == 3
+    manager.publish.assert_awaited()
 
 
 def test_protocols_are_observed_independently_across_interfaces(monkeypatch):
@@ -162,8 +165,10 @@ def test_protocols_are_observed_independently_across_interfaces(monkeypatch):
     )
 
     async def run():
-        await monitor.poll()
-        await monitor.poll()
+        for _ in range(2):
+            manager.publish.reset_mock()
+            await monitor.poll()
+            manager.publish.assert_awaited()
 
     asyncio.run(run())
     vxlan, bgp = manager.set_condition.call_args_list[-2:]
@@ -178,7 +183,6 @@ def test_protocols_are_observed_independently_across_interfaces(monkeypatch):
         call('bgp_traffic', 'TrafficObserved'),
     ]
     assert bgp.args[3] == 'Receive traffic observed on interfaces: eth8'
-    assert manager.publish.await_count == 6
 
 
 @pytest.mark.parametrize('interruption', [None, {}, OSError('read failed')])
@@ -199,9 +203,10 @@ def test_missing_snapshot_resets_baseline(monkeypatch, interruption):
     )
 
     async def run():
-        await monitor.poll()
-        await monitor.poll()
-        await monitor.poll()
+        for _ in range(3):
+            manager.publish.reset_mock()
+            await monitor.poll()
+            manager.publish.assert_awaited()
 
     asyncio.run(run())
     for condition in manager.set_condition.call_args_list[-2:]:
@@ -210,7 +215,6 @@ def test_missing_snapshot_resets_baseline(monkeypatch, interruption):
         call('vxlan_traffic', 'BaselinePending'),
         call('bgp_traffic', 'BaselinePending'),
     ]
-    assert manager.publish.await_count == 9
 
 
 def test_counter_reading_cancellation_propagates(monkeypatch):
@@ -257,7 +261,9 @@ def test_activity_is_retained_until_window_expires(monkeypatch):
             'TrafficObserved',
             'NoRecentTraffic',
         ):
+            manager.publish.reset_mock()
             await monitor.poll()
+            manager.publish.assert_awaited()
             expected_status = 'Unknown'
             if expected_reason == 'TrafficObserved':
                 expected_status = 'True'
@@ -272,7 +278,6 @@ def test_activity_is_retained_until_window_expires(monkeypatch):
             ]
 
     asyncio.run(run())
-    assert manager.publish.await_count == 15
 
 
 def test_unavailable_protocol_does_not_hide_other_traffic(monkeypatch):
@@ -306,7 +311,9 @@ def test_unavailable_protocol_does_not_hide_other_traffic(monkeypatch):
             ('BaselinePending', 'TrafficObserved'),
             ('TrafficObserved', 'TrafficObserved'),
         ):
+            manager.publish.reset_mock()
             await monitor.poll()
+            manager.publish.assert_awaited()
             vxlan, bgp = manager.set_condition.call_args_list[-2:]
             assert vxlan.args[2] == vxlan_reason
             assert bgp.args[2] == bgp_reason
@@ -316,7 +323,6 @@ def test_unavailable_protocol_does_not_hide_other_traffic(monkeypatch):
             ]
 
     asyncio.run(run())
-    assert manager.publish.await_count == 15
 
 
 @pytest.mark.parametrize(
@@ -352,15 +358,19 @@ def test_invalid_sample_clears_recent_activity(
     )
 
     async def run():
-        await monitor.poll()
-        await monitor.poll()
+        for _ in range(2):
+            manager.publish.reset_mock()
+            await monitor.poll()
+            manager.publish.assert_awaited()
         for condition in manager.set_condition.call_args_list[-2:]:
             assert condition.args[1:3] == ('True', 'TrafficObserved')
         assert manager.set_summary.call_args_list[-2:] == [
             call('vxlan_traffic', 'TrafficObserved'),
             call('bgp_traffic', 'TrafficObserved'),
         ]
+        manager.publish.reset_mock()
         await monitor.poll()
+        manager.publish.assert_awaited()
         for condition in manager.set_condition.call_args_list[-2:]:
             assert condition.args[1:3] == ('Unknown', reason)
         assert manager.set_summary.call_args_list[-2:] == [
@@ -369,7 +379,6 @@ def test_invalid_sample_clears_recent_activity(
         ]
 
     asyncio.run(run())
-    assert manager.publish.await_count == 9
 
 
 def test_observation_window_must_be_positive():

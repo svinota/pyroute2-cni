@@ -7,9 +7,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.fixture
-def crds():
-    with (ROOT / 'kubernetes/crds/0.3/crd.yaml').open() as stream:
+@pytest.fixture(params=['0.3', '0.4'])
+def crds(request):
+    version = request.param
+    with (ROOT / f'kubernetes/crds/{version}/crd.yaml').open() as stream:
         return {
             document['metadata']['name']: document
             for document in yaml.safe_load_all(stream)
@@ -148,8 +149,9 @@ def test_cni_node_status_summary_name_pattern(crds, field, value, expected):
         ('pyroute2-cm-clusterrole', []),
     ],
 )
-def test_cni_node_status_rbac(role_name, expected):
-    with (ROOT / 'kubernetes/base/0.3/rbac.yaml').open() as stream:
+@pytest.mark.parametrize('version', ['0.3', '0.4'])
+def test_cni_node_status_rbac(role_name, expected, version):
+    with (ROOT / f'kubernetes/base/{version}/rbac.yaml').open() as stream:
         roles = {
             document['metadata']['name']: document
             for document in yaml.safe_load_all(stream)

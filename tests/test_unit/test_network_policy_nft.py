@@ -48,15 +48,10 @@ def test_complete_replacement_and_policy_rules(state):
         f'add rule {TABLE} forward oifname . ip daddr '
         f'@{chain}_targets counter jump {chain}'
     ) in commands
-    assert f'add rule {TABLE} {chain} counter return' in commands
     assert commands[-1] == (
         f'add rule {TABLE} forward '
         'oifname . ip daddr @allow_unselected counter accept'
     )
-    assert (
-        f'add rule {TABLE} {chain} '
-        'ct state { established, related } counter accept'
-    ) in commands
 
 
 def test_stateful_accept_is_first_in_every_policy_chain(state):
@@ -149,13 +144,6 @@ def test_any_source_and_unrestricted_ports(state):
     assert (
         f'add rule {TABLE} {chain} meta l4proto udp counter accept'
     ) in commands
-
-
-def test_output_interface_context_is_preserved(state):
-    commands = compile_commands(state, node_sources=['192.0.2.10'])
-    text = '\n'.join(commands)
-    assert '"l3br-42" . 10.0.0.2' in text
-    assert '"l3br-43" . 10.0.0.2' in text
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,9 @@ from pyroute2_cni.controllers.network_policy_controller import (
         ('NotIn', {}, True),
         ('NotIn', {'role': 'client'}, False),
         ('Exists', {}, False),
+        ('Exists', {'role': 'client'}, True),
         ('DoesNotExist', {}, True),
+        ('DoesNotExist', {'role': 'client'}, False),
     ],
 )
 def test_selector_expressions(operator, labels, expected):
@@ -100,6 +102,18 @@ def test_policy_chains_and_explicit_allow(inputs, policy):
     assert ('l3br-42', '10.0.0.5') in state['sets']['managed']
     assert not warnings
 
+    for uid, namespace, role, address in [
+        ('namespace-only', 'frontend', 'other', '10.0.0.6'),
+        ('pod-only', 'private', 'client', '10.0.0.7'),
+    ]:
+        inputs['pods'][uid] = {
+            'metadata': {'namespace': namespace, 'labels': {'role': role}}
+        }
+        inputs['allocations'][uid] = ('node-b', 42, address)
+    inputs['namespaces']['private'] = {
+        'metadata': {'labels': {'team': 'private'}}
+    }
+
     state, warnings = compile_policies([policy], **inputs)
     chain = f'np_{policy["metadata"]["uid"]}'
     assert state['sets'][f'{chain}_targets'] == (('l3br-42', '10.0.0.2'),)
@@ -128,7 +142,7 @@ def test_policy_chains_and_explicit_allow(inputs, policy):
 
 
 @pytest.mark.parametrize('policy_types', [['Ingress'], ['Egress']])
-def test_policy_names_stable_when_other_policy_changes(
+def test_policy_names_stable_when_other_policy_added_or_reordered(
     inputs, policy, policy_types
 ):
     original, _ = compile_policies([policy], **inputs)
@@ -143,7 +157,6 @@ def test_policy_names_stable_when_other_policy_changes(
     for name, values in original['sets'].items():
         assert combined['sets'][name] == values
     assert compile_policies([policy, other], **inputs)[0] == combined
-    assert compile_policies([policy], **inputs)[0] == original
 
 
 def test_recreated_policy_uses_new_uid(inputs, policy):

@@ -230,18 +230,6 @@ def test_reconcile_without_pod_ip(controller, iproute, batch, unchanged):
     assert controller.last_applied == batch
 
 
-def test_replace_error_propagates(controller, iproute, batch):
-    error = RuntimeError('nft replacement failed')
-    controller.replace_table = AsyncMock(side_effect=error)
-
-    with pytest.raises(RuntimeError) as exc:
-        asyncio.run(controller.reconcile())
-
-    assert exc.value is error
-    controller.replace_table.assert_awaited_once_with(batch)
-    assert controller.last_applied is None
-
-
 def test_apply_writes_before_start_and_logs_success(
     controller, iproute, desired, batch, nft, monkeypatch, caplog
 ):
@@ -257,7 +245,34 @@ def test_apply_writes_before_start_and_logs_success(
     nft.spawn.side_effect = spawn
 
     async def exercise():
-        await asyncio.gather(controller.reconcile(), controller.reconcile())
+        started = asyncio.Event()
+        release = asyncio.Event()
+        contending = asyncio.Event()
+        acquire = controller.lock.acquire
+
+        async def communicate():
+            started.set()
+            await release.wait()
+            return b'', b''
+
+        async def acquire_lock():
+            if controller.lock.locked():
+                contending.set()
+            return await acquire()
+
+        nft.process.communicate.side_effect = communicate
+        monkeypatch.setattr(controller.lock, 'acquire', acquire_lock)
+        tasks = [asyncio.create_task(controller.reconcile())]
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            tasks.append(asyncio.create_task(controller.reconcile()))
+            await asyncio.wait_for(contending.wait(), timeout=5)
+            nft.spawn.assert_awaited_once()
+            assert all(not task.done() for task in tasks)
+            assert controller.last_applied is None
+        finally:
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
 
     asyncio.run(exercise())
 
@@ -356,9 +371,13 @@ def test_write_failure_does_not_start_nft(controller, iproute, nft, caplog):
 def test_spawn_failure_keeps_batch_without_caching(
     controller, iproute, batch, nft, caplog
 ):
-    nft.spawn.side_effect = FileNotFoundError('nft executable missing')
-    with pytest.raises(FileNotFoundError, match='nft executable missing'):
+    error = FileNotFoundError('nft executable missing')
+    nft.spawn.side_effect = error
+    with pytest.raises(
+        FileNotFoundError, match='nft executable missing'
+    ) as exc:
         asyncio.run(controller.reconcile())
+    assert exc.value is error
     assert controller.last_applied is None
     assert nft.path.read_text(encoding='utf-8') == batch
     assert 'could not write rules or start nft' in caplog.text

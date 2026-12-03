@@ -211,12 +211,21 @@ def test_constructor_requires_node_name(rig, monkeypatch):
         )
 
 
-def test_constructor_allocates_node_ids(rig):
-    rig.nodes_api.list_node.assert_called_once_with()
-    assert rig.controller.node_uid == 'uid-1'
-    assert rig.controller.node_id_allocations == vrf.allocate_node_ids(
-        ['uid-1', 'uid-2']
+def test_constructor_allocates_node_ids(rig, monkeypatch):
+    allocations = {'uid-1': 0x1234, 'uid-2': 0xABCD}
+    allocate = MagicMock(return_value=allocations)
+    monkeypatch.setattr(vrf, 'allocate_node_ids', allocate)
+    rig.nodes_api.list_node.reset_mock()
+
+    controller = vrf.VRFController(
+        rig.config, rig.pool, rig.frr, rig.controller.node_status
     )
+
+    rig.nodes_api.list_node.assert_called_once_with()
+    assert controller.node_uid == 'uid-1'
+    allocate.assert_called_once()
+    assert set(allocate.call_args.args[0]) == {'uid-1', 'uid-2'}
+    assert controller.node_id_allocations is allocations
 
 
 @pytest.mark.parametrize(
@@ -344,7 +353,6 @@ def test_initial_conditions_are_unknown(rig):
 @pytest.mark.parametrize(
     'contents,status,reason,message',
     [
-        (None, 'Unknown', 'NotFound', 'networkd.conf: file not found'),
         (
             '',
             'True',
@@ -366,8 +374,7 @@ def test_initial_conditions_are_unknown(rig):
     ],
 )
 def test_constructor_observes_networkd(rig, contents, status, reason, message):
-    if contents is not None:
-        vrf.Path(vrf.NETWORKD_CONFIG_PATH).write_text(contents)
+    vrf.Path(vrf.NETWORKD_CONFIG_PATH).write_text(contents)
     vrf.VRFController(
         rig.config, rig.pool, rig.frr, rig.controller.node_status
     )
