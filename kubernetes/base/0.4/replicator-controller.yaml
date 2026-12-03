@@ -1,0 +1,49 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pyroute2-replicator
+  namespace: pyroute2-cni
+  labels:
+    app: pyroute2-replicator
+    k8s-app: pyroute2-replicator
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: pyroute2-replicator
+  template:
+    metadata:
+      labels:
+        app: pyroute2-replicator
+    spec:
+      serviceAccountName: pyroute2-replicator-sa
+      hostNetwork: true
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: node.cloudprovider.kubernetes.io/uninitialized
+          operator: Exists
+          effect: NoSchedule
+      containers:
+      - name: pyroute2-replicator
+        image: ghcr.io/svinota/pyroute2-cni:0.3.4
+        command:
+        - /pyroute2-cni/start.sh
+        args:
+        - replicator
+        volumeMounts:
+        - name: server-config
+          mountPath: /pyroute2-cni/config
+      volumes:
+      - name: server-config
+        configMap:
+          name: server-config

@@ -25,8 +25,9 @@ Development version:
 
 .. code::
 
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.3/
+    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.4/
     kubectl wait --for=condition=Established crd/ipblocks.ipam.pyroute2.org
+    kubectl wait --for=condition=Established crd/policyreplications.cni.pyroute2.org
     kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/dev/
 
 Stable version:
@@ -39,7 +40,7 @@ Stable version:
 
 
 This waits for the CRD to become established before applying the namespace,
-RBAC, ConfigMaps, CM deployment, and DaemonSet.
+RBAC, ConfigMaps, controller deployments, and DaemonSet.
 
 Talos install
 ~~~~~~~~~~~~~

@@ -2,6 +2,7 @@ import asyncio
 import logging
 import threading
 from collections.abc import Callable
+from queue import Queue
 from typing import Any, TypeVar
 
 from kubernetes.client.exceptions import ApiException
@@ -16,20 +17,27 @@ def run_watch_loop(
     watch_name: str,
     list_fn: Callable[..., Any],
     event_handler: Callable[[dict[str, Any]], tuple[str, T] | None],
-    queue: asyncio.Queue[tuple[str, T] | None],
-    loop: asyncio.AbstractEventLoop,
+    queue: asyncio.Queue[tuple[str, T] | None] | Queue[tuple[str, T] | None],
+    loop: asyncio.AbstractEventLoop | None,
     stop_event: threading.Event,
     initial_resource_version: str = '',
     refresh_resource_version: Callable[[], str] | None = None,
     load_config: bool = True,
 ) -> None:
+    def notify(item: tuple[str, T] | None) -> None:
+        if stop_event.is_set():
+            return
+        if loop is None:
+            queue.put_nowait(item)
+        else:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+
     if load_config:
         try:
             k8s_config.load_incluster_config()  # type: ignore[attr-defined]
         except Exception as e:
             logging.error(f'error starting {watch_name} watch: {e}')
-            if not stop_event.is_set():
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+            notify(None)
             return
 
     watcher = k8s_watch.Watch()
@@ -52,9 +60,7 @@ def run_watch_loop(
                     resource_version = _update_resource_version(
                         resource_version, event.get('object')
                     )
-                    loop.call_soon_threadsafe(
-                        queue.put_nowait, (event_type, payload)
-                    )
+                    notify((event_type, payload))
             except ApiException as e:
                 if e.status == 410 or 'Expired' in str(e):
                     logging.warning(
@@ -77,8 +83,7 @@ def run_watch_loop(
                 )
     finally:
         watcher.stop()
-        if not stop_event.is_set():
-            loop.call_soon_threadsafe(queue.put_nowait, None)
+        notify(None)
 
 
 def _update_resource_version(current: str, obj: Any) -> str:

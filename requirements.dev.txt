@@ -6,6 +6,7 @@ pytest
 pytest-asyncio
 pytest-timeout
 pytest-repeat
+jsonschema
 pre-commit
 mypy
 # git+https://github.com/svinota/pyroute2.git@master

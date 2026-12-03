@@ -7,6 +7,9 @@ case "$1" in
   cm)
     exec /usr/local/bin/pyroute2-cm
     ;;
+  replicator)
+    exec /usr/local/bin/pyroute2-replicator
+    ;;
   *)
     exec /usr/local/bin/pyroute2-cni
     ;;

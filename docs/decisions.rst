@@ -43,6 +43,10 @@ Index
      - Title
      - Status
      - Implementation
+   * - :ref:`20261203-01 <decision-20261203-01>`
+     - Replicate standard NetworkPolicies with PolicyReplication
+     - accepted
+     - implemented
    * - :ref:`20261202-01 <decision-20261202-01>`
      - Deterministic bridge MAC addresses
      - accepted
@@ -113,6 +117,139 @@ Copy this block for new entries.
 
 Entries
 -------
+
+.. _decision-20261203-01:
+
+20261203-01: Replicate standard NetworkPolicies with PolicyReplication
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:Status: accepted
+:Implementation: implemented
+
+Context
+^^^^^^^
+
+Shared network policies need to be distributed across selected namespaces.
+Introducing cluster-wide enforcement semantics through references to ordinary
+NetworkPolicies would change their namespace context and make their normal
+enforcement depend on whether another resource references them.
+
+Decision
+^^^^^^^^
+
+Introduce a cluster-scoped ``PolicyReplication`` CRD (plural
+``policyreplications``, singular ``policyreplication``, short name ``polrep``)
+and a separate ``PolicyReplicationController``. The name avoids a kubectl
+completion collision with standard ``NetworkPolicy`` resources.
+PolicyReplication describes replication, not a new policy tier or a new
+packet-filtering resource. Its spec selects destination namespaces and
+explicitly references namespaced source policies:
+
+.. code-block:: yaml
+
+   apiVersion: cni.pyroute2.org/v1alpha1
+   kind: PolicyReplication
+   metadata:
+     name: baseline-ingress
+   spec:
+     namespaceSelector:
+       matchLabels:
+         network-policy-profile: restricted
+     policies:
+     - policySourceRef:
+         name: allow-ingress-port8080
+         namespace: pyroute2-cni-policies
+
+The replication contract is:
+
+* Copy the source NetworkPolicy's ``spec``, not its UID, resource version,
+  status, or other source metadata. Add controller-managed metadata to copies.
+* Source policies remain ordinary, active NetworkPolicies in their own
+  namespaces. Referencing them does not exclude them from normal enforcement.
+* Do not create a copy of a source policy in its own namespace, even when
+  that namespace matches the destination selector.
+* Use deterministic ``polrep-<hash>`` copy names and an ``ownerReference`` to
+  the PolicyReplication. Set the ``cni.pyroute2.org/policy-replication-uid``
+  owner UID label and ``cni.pyroute2.org/policy-source`` annotation. Never
+  overwrite or adopt an unrelated object when a name conflicts; report the
+  conflict in replication resource status.
+* Reconcile source spec changes into copies. Recreate deleted managed copies
+  and correct manual changes to their desired spec and managed metadata.
+* Reconcile namespace creation and label changes. Delete only owned copies
+  when a namespace leaves the selection or a source reference is explicitly
+  removed. Deleting the replication resource removes its owned copies through
+  garbage collection.
+* If a referenced source disappears, retain its last applied copies and report
+  the unresolved reference in replication resource status. Do not treat source
+  disappearance as an instruction to remove isolation. This does not prevent
+  cleanup after an explicit reference removal, namespace deselection, or
+  replication resource deletion.
+  While the source is unavailable, leave existing copies unchanged and do not
+  recreate deleted copies. Resume normal reconciliation when the source returns;
+  do not persist a backup of its spec. Treat generated sources as invalid,
+  retain any existing copies, and report the error in the same way.
+* Do not allow generated copies to serve as replication sources, preventing
+  replication chains and cycles.
+
+The replicator watches PolicyReplications, source and generated NetworkPolicies,
+and Namespaces. Reconciliation is idempotent and converges to the desired
+copies without changing unrelated NetworkPolicies.
+Run reconciliation synchronously in the main thread, with watch threads feeding
+a standard thread-safe queue. SIGTERM sets a stop event checked between API
+operations and while waiting for events; no asyncio loop or executor is needed.
+
+The existing ``NetworkPolicyController`` remains unchanged for replication:
+it consumes all ordinary NetworkPolicies, including copies, without knowing
+about replication resources. Namespace-relative selectors retain standard
+semantics in each copy's namespace. Permissions remain additive; a replicated
+policy cannot impose a deny that another applicable NetworkPolicy cannot
+override by allowing the traffic.
+
+The replicator should run in a separate Deployment with its own ServiceAccount
+and RBAC. Keep one active replicator for a shared management scope. Do not run
+independent writers on every CNI node. Replication permissions belong to the
+replicator's deployment role, not to the node-local CNI role.
+
+Alternatives considered
+^^^^^^^^^^^^^^^^^^^^^^^
+
+* A ``ClusterNetworkPolicy`` that references and suppresses ordinary policies:
+  rejected because it introduces implicit enforcement modes and ambiguous
+  namespace-relative selectors.
+* A separate cluster policy language or administrative tier: not needed for
+  distributing additive policies; reconsider if mandatory deny or precedence
+  over tenant policies becomes a requirement.
+
+Consequences
+^^^^^^^^^^^^
+
+* Standard tooling can inspect the actual policies in each destination
+  namespace. Replication is independent of the CNI datapath implementation.
+* Propagation is eventually consistent, not atomic across namespaces. New
+  namespaces may exist before their policy copies have been created.
+* Writers of source policies can affect all their destinations. Restrict
+  source namespace RBAC accordingly.
+* Missing sources preserve existing copies but cannot supply policies to new
+  destinations. Retained copies are not a complete fail-closed guarantee.
+
+Evidence and references
+^^^^^^^^^^^^^^^^^^^^^^^
+
+* Code: ``pyroute2_cni/controllers/policy_replication_controller.py`` and
+  ``pyroute2_cni/replicator.py``; ``PolicyReplicationCondition`` and
+  ``PolicyReplicationStatus`` in ``pyroute2_cni/crds/policy_replication.py``.
+* Config: ``kubernetes/base/0.4/replicator-controller.yaml``,
+  ``kubernetes/base/0.4/replicator-rbac.yaml``, and ``kubernetes/crds/0.4/crd.yaml``.
+* Related decisions: :ref:`20261110-01 <decision-20261110-01>` and
+  :ref:`20261110-02 <decision-20261110-02>`.
+
+Review trigger
+^^^^^^^^^^^^^^
+
+Revisit if policies must override tenant permissions, namespace provisioning
+requires isolation before workloads can start, or retained copies after source
+loss no longer meet operational requirements.
+
 
 .. _decision-20261202-01:
 
@@ -313,7 +450,7 @@ Revisit if CM polling becomes too latent/expensive.
 .. _decision-20261110-01:
 
 20261110-01: CNI role restricts non-IPAM writes
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 :Status: accepted
 :Implementation: implemented

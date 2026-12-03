@@ -14,7 +14,7 @@ def load_global_config():
     ret = {}
     if sys.argv[-2] == '--' and len(sys.argv[-1]):
         ret = json.loads(sys.argv[-1])
-    ret.setdefault('crds', '0.3')
+    ret.setdefault('crds', '0.4')
     ret.setdefault('release', 'dev')
     ret.setdefault('platform', 'ubuntu26')
     return ret

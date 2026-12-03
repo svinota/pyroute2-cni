@@ -209,10 +209,11 @@ controller starts reconciling them, and then install the CNI itself:
 .. code-block::
 
     # install required CRDs
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.3/
+    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.4/
 
     # wait for the CRD to become established
     kubectl wait --for=condition=Established crd/ipblocks.ipam.pyroute2.org
+    kubectl wait --for=condition=Established crd/policyreplications.cni.pyroute2.org
 
     # install the CNI namespace, RBAC, configs and other manifests
     kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/dev/
