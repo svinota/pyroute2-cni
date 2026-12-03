@@ -60,7 +60,7 @@ data:
     system_vrf_type = l3vni
 
     [network]
-    network_policy_enabled = true
+    network_policy_enabled = false
 
     [logging]
     level = info
