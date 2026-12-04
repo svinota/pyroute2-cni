@@ -9,3 +9,4 @@ vm-test/
 env.sh
 tmp/
 venv/
+log/

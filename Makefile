@@ -34,6 +34,7 @@ clean:
 	rm -rf dist
 	rm -rf *egg-info
 	rm -rf __pycache__
+	rm -rf log
 	./tests/test_install/cleanup.sh
 
 .PHONY: image-clean
