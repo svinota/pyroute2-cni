@@ -274,6 +274,7 @@ class NetworkPolicyController:
             'cni.pyroute2.org', 'v1alpha1', 'vrfdomains'
         )['items']
         bridges = {}
+        gateways = set()
         for item in domains:
             domain = parse_vrf_domain(item)
             bridges[domain.vrf] = domain.bridge_name()
@@ -284,6 +285,7 @@ class NetworkPolicyController:
             block = self.address_pool._parse_block(item)
             for address, uid in block.allocations.items():
                 if uid == 'gateway':
+                    gateways.add(address)
                     continue
                 allocation = (block.node_name, block.vrf_table, address)
                 if uid in allocations and allocations[uid] != allocation:
@@ -300,11 +302,12 @@ class NetworkPolicyController:
             {ns['metadata']['name']: ns for ns in namespaces},
             allocations,
             bridges,
+            gateways,
         )
 
     async def reconcile(self, required=None):
         async with self.lock:
-            policies, pods, namespaces, allocations, bridges = (
+            policies, pods, namespaces, allocations, bridges, gateways = (
                 await asyncio.to_thread(self.snapshot)
             )
             if required is not None:
@@ -329,16 +332,13 @@ class NetworkPolicyController:
                 self.node_name,
             )
             async with AsyncIPRoute() as ipr:
-                desired['node_sources'] = tuple(
-                    sorted(
-                        {
-                            address.get('address')
-                            async for address in await ipr.addr('dump')
-                            if address.get('family') == AF_INET
-                            and address.get('address')
-                        }
-                    )
-                )
+                local_addresses = {
+                    address.get('address')
+                    async for address in await ipr.addr('dump')
+                    if address.get('family') == AF_INET
+                    and address.get('address')
+                }
+            desired['node_sources'] = tuple(sorted(local_addresses | gateways))
 
             for message in sorted(warnings - self.warnings):
                 logging.warning('networkpolicy: %s', message)
