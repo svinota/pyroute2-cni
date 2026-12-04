@@ -4,7 +4,7 @@ import argparse
 import json
 import re
 import sys
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network, collapse_addresses
 
 TABLE = 'ip pyroute2-cni-policy'
 
@@ -35,6 +35,11 @@ def compile_commands(desired, *, node_sources):
     """
     unselected = {tuple(endpoint) for endpoint in desired['allow_unselected']}
     sets = {**desired['sets'], 'allow_unselected': unselected}
+    cidr_sets = desired.get('cidr_sets', {})
+    if not isinstance(cidr_sets, dict):
+        raise ValueError('cidr_sets must be a mapping')
+    if cidr_sets.keys() & (sets.keys() | {'self_traffic', 'forward'}):
+        raise ValueError('duplicate or reserved CIDR set name')
     chains = desired['chains']
     if 'managed' not in sets:
         raise ValueError('missing managed set')
@@ -59,6 +64,27 @@ def compile_commands(desired, *, node_sources):
         )
         commands.append(
             f'add set {TABLE} {_name(name)} {{ type ifname . ipv4_addr; }}'
+        )
+        if elements:
+            commands.append(
+                f'add element {TABLE} {_name(name)} '
+                '{ ' + ', '.join(elements) + ' }'
+            )
+
+    for name, cidrs in sorted(cidr_sets.items()):
+        if not isinstance(cidrs, (tuple, list)) or any(
+            not isinstance(cidr, str) or '/' not in cidr for cidr in cidrs
+        ):
+            raise ValueError(f'invalid IPv4 CIDRs for set {name!r}')
+        elements = [
+            str(network)
+            for network in collapse_addresses(
+                IPv4Network(cidr, strict=False) for cidr in cidrs
+            )
+        ]
+        commands.append(
+            f'add set {TABLE} {_name(name)} '
+            '{ type ipv4_addr; flags interval; }'
         )
         if elements:
             commands.append(
@@ -111,9 +137,12 @@ def compile_commands(desired, *, node_sources):
 
             match = f'meta l4proto {protocol}'
             if peer is not None:
-                if peer not in sets:
+                if peer in cidr_sets:
+                    match += f' ip saddr @{_name(peer)}'
+                elif peer in sets:
+                    match += f' oifname . ip saddr @{_name(peer)}'
+                else:
                     raise ValueError(f'missing peer set: {peer!r}')
-                match += f' oifname . ip saddr @{_name(peer)}'
             if (start, end) != (0, 65535):
                 ports = str(start) if start == end else f'{start}-{end}'
                 match += f' {protocol} dport {ports}'

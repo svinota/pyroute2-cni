@@ -61,9 +61,7 @@ class PolicyReplication:
     status: PolicyReplicationStatus | None
 
 
-def parse_policy_replication(
-    item: dict[str, Any],
-) -> PolicyReplication:
+def parse_policy_replication(item: dict[str, Any]) -> PolicyReplication:
     metadata = item['metadata']
     spec = item['spec']
     status = item.get('status')

@@ -2,6 +2,7 @@ import asyncio
 import logging
 import threading
 from functools import partial
+from ipaddress import IPv4Network, collapse_addresses
 from pathlib import Path
 from socket import AF_INET
 from tempfile import NamedTemporaryFile
@@ -51,6 +52,7 @@ def compile_policies(
         if node == node_name
     }
     sets = {'managed': tuple(sorted(local.values()))}
+    cidr_sets = {}
     chains = {}
     selected = set()
     warnings = set()
@@ -122,12 +124,54 @@ def compile_policies(
                 )
 
             for peer_index, peer in enumerate(rule.get('from') or [{}]):
-                if 'ipBlock' in peer:
-                    warnings.add(f'{identity}: ipBlock is unsupported')
-                    continue
-
                 peer_set = None
-                if peer:
+                if 'ipBlock' in peer:
+                    try:
+                        block = peer['ipBlock']
+                        if (
+                            set(peer) != {'ipBlock'}
+                            or not isinstance(block, dict)
+                            or not isinstance(block.get('cidr'), str)
+                            or '/' not in block['cidr']
+                            or not isinstance(block.get('except', []), list)
+                        ):
+                            raise ValueError('invalid ipBlock fields')
+                        network = IPv4Network(block['cidr'], strict=False)
+                        exclusions = []
+                        for value in block.get('except', []):
+                            if not isinstance(value, str) or '/' not in value:
+                                raise ValueError('invalid exception CIDR')
+                            excluded = IPv4Network(value, strict=False)
+                            if excluded == network or not excluded.subnet_of(
+                                network
+                            ):
+                                raise ValueError(
+                                    'exception must be a strict subnet of cidr'
+                                )
+                            exclusions.append(excluded)
+                        allowed = [network]
+                        for excluded in collapse_addresses(exclusions):
+                            remaining = []
+                            for fragment in allowed:
+                                if not fragment.overlaps(excluded):
+                                    remaining.append(fragment)
+                                elif not fragment.subnet_of(excluded):
+                                    remaining.extend(
+                                        fragment.address_exclude(excluded)
+                                    )
+                            allowed = remaining
+                    except (TypeError, ValueError) as error:
+                        warnings.add(
+                            f'{identity}: ingress[{rule_index}].from'
+                            f'[{peer_index}]: invalid IPv4 ipBlock: {error}'
+                        )
+                        continue
+                    peer_set = f'{chain}_r{rule_index}_p{peer_index}'
+                    cidr_sets[peer_set] = tuple(
+                        str(fragment)
+                        for fragment in collapse_addresses(allowed)
+                    )
+                elif peer:
                     addresses = set()
                     for uid, pod in pods.items():
                         allocation = allocations.get(uid)
@@ -168,6 +212,7 @@ def compile_policies(
 
     return {
         'sets': sets,
+        'cidr_sets': cidr_sets,
         'chains': chains,
         'allow_unselected': tuple(
             sorted(

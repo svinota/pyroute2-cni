@@ -117,6 +117,80 @@ def output_controller():
     return controller
 
 
+@pytest.mark.parametrize('output_format', ['json', 'nft'])
+def test_ipblock_stdout_preserves_cidr_sets_without_side_effects(
+    output_controller, monkeypatch, capsys, output_format
+):
+    controller = output_controller
+    controller.snapshot.return_value = (
+        [
+            {
+                'metadata': {
+                    'namespace': 'default',
+                    'name': 'external',
+                    'uid': 'external',
+                },
+                'spec': {
+                    'podSelector': {},
+                    'ingress': [
+                        {
+                            'from': [
+                                {
+                                    'ipBlock': {
+                                        'cidr': '192.0.2.1/24',
+                                        'except': ['192.0.2.0/25'],
+                                    }
+                                }
+                            ],
+                            'ports': [{'port': 443}],
+                        }
+                    ],
+                },
+            }
+        ],
+        {'pod-1': {'metadata': {'namespace': 'default'}}},
+        {},
+        {'pod-1': ('node-a', 42, '10.0.0.2')},
+        {42: 'l3br-42'},
+    )
+    if output_format == 'nft':
+        controller.output_filter = lambda state: '\n'.join(
+            runner.compile_commands(state, node_sources=['192.0.2.10'])
+        )
+    controller.replace_table = AsyncMock(
+        side_effect=AssertionError('unexpected nft write')
+    )
+    spawn = AsyncMock(side_effect=AssertionError('unexpected nft execution'))
+    monkeypatch.setattr(runner.asyncio, 'create_subprocess_exec', spawn)
+    netlink = MagicMock(
+        side_effect=AssertionError('unexpected netlink access')
+    )
+    monkeypatch.setattr(network_policy_controller, 'AsyncIPRoute', netlink)
+
+    async def exercise():
+        await controller.reconcile()
+        await controller.reconcile()
+
+    asyncio.run(exercise())
+    output = capsys.readouterr().out
+    peer = 'np_external_r0_p0'
+    if output_format == 'json':
+        state = json.loads(output)
+        assert state['cidr_sets'] == {peer: ['192.0.2.128/25']}
+        assert peer not in state['sets']
+        assert state['chains']['np_external']['allow'] == [
+            [peer, 'tcp', 443, 443]
+        ]
+        assert not state['warnings']
+    else:
+        assert output.count('delete table ip pyroute2-cni-policy\n') == 1
+        assert '192.0.2.128/25' in output
+        assert f'ip saddr @{peer} tcp dport 443 counter accept' in output
+    controller.replace_table.assert_not_awaited()
+    spawn.assert_not_awaited()
+    netlink.assert_not_called()
+
+
 def test_filter_compares_rendered_output(
     output_controller, monkeypatch, capsys
 ):

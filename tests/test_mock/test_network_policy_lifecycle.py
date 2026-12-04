@@ -130,6 +130,7 @@ def iproute(monkeypatch):
 def desired():
     chain = 'np_e42015c3-79b2-467a-8526-30fdeb981a64'
     return {
+        'cidr_sets': {},
         'sets': {
             'managed': (('l3br-100', '10.0.0.2'),),
             f'{chain}_targets': (('l3br-100', '10.0.0.2'),),
@@ -326,6 +327,60 @@ def test_changed_rules_are_reapplied(controller, iproute, nft):
 
     asyncio.run(exercise())
     assert nft.spawn.await_count == 2
+    assert nft.path.read_text(encoding='utf-8') == controller.last_applied
+
+
+def test_ipblock_edits_reconcile_semantic_changes_only(
+    controller, iproute, nft, caplog
+):
+    policies = controller.networking.list_network_policy_for_all_namespaces
+    item = policies.return_value['items'][0]
+    block = {
+        'cidr': '192.0.2.0/24',
+        'except': ['192.0.2.0/27', '192.0.2.128/25'],
+    }
+    item['spec']['ingress'] = [{'from': [{'ipBlock': block}]}]
+    peer = f'np_{item["metadata"]["uid"]}_r0_p0'
+
+    async def exercise():
+        await controller.reconcile()
+        first = controller.last_applied
+        assert f'ip saddr @{peer}' in first
+        assert '192.0.2.32/27' in first
+        assert nft.spawn.await_count == 1
+
+        block['except'].append('192.0.2.32/27')
+        await controller.reconcile()
+        changed = controller.last_applied
+        assert changed != first
+        assert '192.0.2.64/26' in changed
+        assert nft.spawn.await_count == 2
+
+        block['except'] = [
+            '192.0.2.128/25',
+            '192.0.2.32/27',
+            '192.0.2.0/27',
+            '192.0.2.32/27',
+        ]
+        await controller.reconcile()
+        assert controller.last_applied == changed
+        assert nft.spawn.await_count == 2
+
+        block['except'].append('198.51.100.0/25')
+        await controller.reconcile()
+        assert controller.last_applied != changed
+        assert f'ip saddr @{peer}' not in controller.last_applied
+        assert peer not in controller.last_applied
+        assert f'jump np_{item["metadata"]["uid"]}' in controller.last_applied
+        assert (
+            'add element ip pyroute2-cni-policy allow_unselected '
+            not in controller.last_applied
+        )
+        assert nft.spawn.await_count == 3
+
+    asyncio.run(exercise())
+    assert controller.warnings
+    assert caplog.records
     assert nft.path.read_text(encoding='utf-8') == controller.last_applied
 
 

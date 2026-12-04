@@ -98,6 +98,7 @@ def policy():
 
 def test_policy_chains_and_explicit_allow(inputs, policy):
     state, warnings = compile_policies([], **inputs)
+    assert state['cidr_sets'] == {}
     assert state['allow_unselected'] == (('l3br-42', '10.0.0.2'),)
     assert ('l3br-42', '10.0.0.5') in state['sets']['managed']
     assert not warnings
@@ -118,6 +119,7 @@ def test_policy_chains_and_explicit_allow(inputs, policy):
     chain = f'np_{policy["metadata"]["uid"]}'
     assert state['sets'][f'{chain}_targets'] == (('l3br-42', '10.0.0.2'),)
     assert state['sets'][f'{chain}_r0_p0'] == (('l3br-42', '10.0.0.3'),)
+    assert state['cidr_sets'] == {}
     assert state['chains'][chain]['allow'] == (
         (f'{chain}_r0_p0', 'tcp', 8080, 8081),
     )
@@ -190,7 +192,7 @@ def test_policy_uid_required(inputs, policy):
     [
         {'ports': [{'port': 'http'}]},
         {'ports': [{'protocol': 'SCTP', 'port': 8080}]},
-        {'from': [{'ipBlock': {'cidr': '10.0.0.0/24'}}]},
+        {'from': [{'ipBlock': {'cidr': '2001:db8::/64'}}]},
     ],
 )
 def test_unsupported_does_not_open_ingress(inputs, policy, unsupported):
@@ -200,6 +202,194 @@ def test_unsupported_does_not_open_ingress(inputs, policy, unsupported):
     assert not state['chains'][chain]['allow']
     assert not state['allow_unselected']
     assert warnings
+
+
+@pytest.mark.parametrize(
+    'block,expected',
+    [
+        ({'cidr': '192.0.2.19/32'}, ('192.0.2.19/32',)),
+        ({'cidr': '192.0.2.19/24'}, ('192.0.2.0/24',)),
+        ({'cidr': '0.0.0.0/0'}, ('0.0.0.0/0',)),
+        ({'cidr': '0.0.0.0/0', 'except': ['128.0.0.0/1']}, ('0.0.0.0/1',)),
+        (
+            {
+                'cidr': '192.0.2.19/24',
+                'except': [
+                    '192.0.2.129/26',
+                    '192.0.2.0/27',
+                    '192.0.2.32/27',
+                    '192.0.2.0/28',
+                    '192.0.2.0/27',
+                ],
+            },
+            ('192.0.2.64/26', '192.0.2.192/26'),
+        ),
+        (
+            {
+                'cidr': '192.0.2.0/24',
+                'except': ['192.0.2.128/25', '192.0.2.0/25'],
+            },
+            (),
+        ),
+    ],
+)
+def test_ipblock_canonical_cidr_sets(inputs, policy, block, expected):
+    policy['spec']['ingress'] = [{'from': [{'ipBlock': block}]}]
+    chain = f'np_{policy["metadata"]["uid"]}'
+    peer = f'{chain}_r0_p0'
+
+    state, warnings = compile_policies([policy], **inputs)
+
+    assert state['cidr_sets'] == {peer: expected}
+    assert set(state['sets']) == {'managed', f'{chain}_targets'}
+    assert state['sets'][f'{chain}_targets'] == (('l3br-42', '10.0.0.2'),)
+    assert state['chains'][chain]['allow'] == (
+        (peer, 'tcp', 0, 65535),
+        (peer, 'udp', 0, 65535),
+    )
+    assert not state['allow_unselected']
+    assert not warnings
+
+
+@pytest.mark.parametrize(
+    'peer',
+    [
+        {'ipBlock': None},
+        {'ipBlock': []},
+        {'ipBlock': {}},
+        {'ipBlock': {'cidr': None}},
+        {'ipBlock': {'cidr': 123}},
+        {'ipBlock': {'cidr': '192.0.2.1'}},
+        {'ipBlock': {'cidr': 'not-a-network/24'}},
+        {'ipBlock': {'cidr': '2001:db8::/64'}},
+        {'ipBlock': {'cidr': '192.0.2.0/24', 'except': None}},
+        {'ipBlock': {'cidr': '192.0.2.0/24', 'except': '192.0.2.0/25'}},
+        {'ipBlock': {'cidr': '192.0.2.0/24', 'except': [123]}},
+        {'ipBlock': {'cidr': '192.0.2.0/24', 'except': ['192.0.2.1']}},
+        {'ipBlock': {'cidr': '192.0.2.0/24', 'except': ['bad/25']}},
+        {'ipBlock': {'cidr': '192.0.2.0/24', 'except': ['2001:db8::/65']}},
+        {'ipBlock': {'cidr': '192.0.2.0/24', 'except': ['198.51.100.0/25']}},
+        {'ipBlock': {'cidr': '192.0.2.0/24', 'except': ['192.0.2.0/24']}},
+        {'ipBlock': {'cidr': '192.0.2.0/24', 'except': ['192.0.2.0/23']}},
+        {'ipBlock': {'cidr': '192.0.2.0/24'}, 'podSelector': {}},
+        {'ipBlock': {'cidr': '192.0.2.0/24'}, 'namespaceSelector': {}},
+        {
+            'ipBlock': {
+                'cidr': '192.0.2.0/24',
+                'except': ['192.0.2.0/25', '198.51.100.0/25'],
+            }
+        },
+    ],
+)
+def test_invalid_ipblock_skips_whole_peer(inputs, policy, peer):
+    rule = policy['spec']['ingress'][0]
+    rule['from'] = [peer]
+    chain = f'np_{policy["metadata"]["uid"]}'
+
+    state, warnings = compile_policies([policy], **inputs)
+    assert warnings
+    assert not state['chains'][chain]['allow']
+    assert not state['cidr_sets']
+    assert not state['allow_unselected']
+    assert state['sets'][f'{chain}_targets'] == (('l3br-42', '10.0.0.2'),)
+
+
+def test_invalid_ipblock_does_not_hide_valid_siblings(inputs, policy):
+    rule = policy['spec']['ingress'][0]
+    selector = rule['from'][0]
+    rule['from'] = [
+        {
+            'ipBlock': {
+                'cidr': '192.0.2.0/24',
+                'except': ['192.0.2.0/25', '198.51.100.0/25'],
+            }
+        },
+        selector,
+        {'ipBlock': {'cidr': '203.0.113.0/24'}},
+    ]
+    chain = f'np_{policy["metadata"]["uid"]}'
+    state, warnings = compile_policies([policy], **inputs)
+    assert warnings
+    assert state['chains'][chain]['allow'] == (
+        (f'{chain}_r0_p1', 'tcp', 8080, 8081),
+        (f'{chain}_r0_p2', 'tcp', 8080, 8081),
+    )
+    assert state['cidr_sets'] == {f'{chain}_r0_p2': ('203.0.113.0/24',)}
+    assert set(state['sets']) == {
+        'managed',
+        f'{chain}_targets',
+        f'{chain}_r0_p1',
+    }
+    assert state['sets'][f'{chain}_r0_p1'] == (('l3br-42', '10.0.0.3'),)
+    assert not state['allow_unselected']
+
+
+def test_ipblock_grants_are_additive_and_independent_of_allocations(
+    inputs, policy
+):
+    selector = policy['spec']['ingress'][0]['from'][0]
+    policy['spec']['ingress'] = [
+        {
+            'from': [
+                {
+                    'ipBlock': {
+                        'cidr': '10.0.0.0/24',
+                        'except': ['10.0.0.0/25'],
+                    }
+                },
+                selector,
+            ],
+            'ports': [{'protocol': 'UDP', 'port': 53}],
+        },
+        {
+            'from': [{'ipBlock': {'cidr': '10.0.0.0/25'}}],
+            'ports': [{'port': 8080, 'endPort': 8081}],
+        },
+    ]
+    other = deepcopy(policy)
+    other['metadata'].update(uid='other', name='other')
+    other['spec']['ingress'] = [
+        {'from': [{'ipBlock': {'cidr': '10.0.0.3/32'}}]}
+    ]
+    chain = f'np_{policy["metadata"]["uid"]}'
+
+    state, warnings = compile_policies([policy, other], **inputs)
+    assert not warnings
+    assert state['cidr_sets'] == {
+        f'{chain}_r0_p0': ('10.0.0.128/25',),
+        f'{chain}_r1_p0': ('10.0.0.0/25',),
+        'np_other_r0_p0': ('10.0.0.3/32',),
+    }
+    assert state['sets'][f'{chain}_r0_p1'] == (('l3br-42', '10.0.0.3'),)
+    assert state['chains'][chain]['allow'] == (
+        (f'{chain}_r0_p0', 'udp', 53, 53),
+        (f'{chain}_r0_p1', 'udp', 53, 53),
+        (f'{chain}_r1_p0', 'tcp', 8080, 8081),
+    )
+    assert state['chains']['np_other']['allow'] == (
+        ('np_other_r0_p0', 'tcp', 0, 65535),
+        ('np_other_r0_p0', 'udp', 0, 65535),
+    )
+    assert not state['allow_unselected']
+    assert compile_policies([other, policy], **inputs)[0] == state
+
+    del inputs['allocations']['client']
+    inputs['allocations']['foreign'] = ('node-b', 99, '198.51.100.9')
+    inputs['pods']['remote-server'] = deepcopy(inputs['pods']['server'])
+    inputs['allocations']['remote-server'] = ('node-b', 99, '10.0.0.20')
+    changed, warnings = compile_policies([policy, other], **inputs)
+    assert not warnings
+    assert changed['cidr_sets'] == state['cidr_sets']
+    assert changed['chains'] == state['chains']
+    assert changed['sets'][f'{chain}_targets'] == (('l3br-42', '10.0.0.2'),)
+    assert not changed['sets'][f'{chain}_r0_p1']
+
+    inputs['node_name'] = 'node-c'
+    no_targets, warnings = compile_policies([policy, other], **inputs)
+    assert not warnings
+    assert no_targets['cidr_sets'] == state['cidr_sets']
+    assert no_targets['chains'] == state['chains']
+    assert not no_targets['sets'][f'{chain}_targets']
 
 
 @pytest.mark.parametrize(
