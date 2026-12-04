@@ -144,7 +144,7 @@ def desired():
             }
         },
         'allow_unselected': (),
-        'node_sources': ('127.0.0.1', '192.0.2.2'),
+        'node_sources': ('10.0.0.1', '127.0.0.1', '192.0.2.2'),
     }
 
 
@@ -541,7 +541,7 @@ def test_snapshot_uses_ipblocks_and_ignores_host_network(controller, pool):
         }
     )
 
-    policies, pods, namespaces, allocations, bridges = controller.snapshot()
+    policies, pods, namespaces, allocations, bridges, gateways = controller.snapshot()
 
     assert policies[0]['metadata']['name'] == 'deny-ingress'
     assert set(pods) == {'pod-1'}
@@ -549,6 +549,7 @@ def test_snapshot_uses_ipblocks_and_ignores_host_network(controller, pool):
     assert set(namespaces) == {'default'}
     assert allocations == {'pod-1': ('node-1', 100, '10.0.0.2')}
     assert bridges == {100: 'l3br-100'}
+    assert gateways == {'10.0.0.1'}
 
 
 def test_snapshot_rejects_conflicting_uid_allocations(controller, pool):

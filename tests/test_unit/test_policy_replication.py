@@ -65,7 +65,7 @@ def test_copy_name_is_deterministic_bounded_and_scoped_to_owner_and_source():
     owner = PolicyReplication('baseline', 'uid-1', 1, {}, (ref,), None)
     name = copy_name(owner, ref)
     assert copy_name(owner, ref) == name
-    assert name.startswith('polrep-')
+    assert name.startswith('replica-')
     assert len(name) <= 63
     assert set(name) <= set('abcdefghijklmnopqrstuvwxyz0123456789-')
     # Selection, generation, and replication name are not the copy identity.
