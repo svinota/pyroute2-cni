@@ -34,9 +34,9 @@ Stable version:
 
 .. code::
 
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.3/
+    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.4/
     kubectl wait --for=condition=Established crd/ipblocks.ipam.pyroute2.org
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/0.3.2/
+    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/0.4.0/
 
 
 This waits for the CRD to become established before applying the namespace,
