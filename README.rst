@@ -10,8 +10,8 @@ enterprise environments built around VRFs and BGP-routed network fabrics.
 Requirements
 ============
 
-* Kubernetes 1.31+
-* Ubuntu 24.04+ or Talos 1.13.0+
+* Kubernetes 1.32+
+* Ubuntu 24.04+ or Talos 1.14.0+
 * vrf support
 * nftables support
 
@@ -53,20 +53,12 @@ network used by your nodes.
 
 .. code::
 
-    #
-    # controlplane.yaml
-    #
-    kubelet:
-        ...
-        nodeIP:
-            validSubnets:
-                - 192.168.124.0/24   # the network used by the nodes
-    cluster:
-        ...
-        network:
-            ...
-            cni:
-                name: none
+    ---
+    apiVersion: v1alpha1
+    kind: KubeNodeConfig
+    nodeIP:
+      validSubnets:
+        - 192.168.124.0/24
 
 Make sure that Talos loads VRF kernel module:
 
@@ -76,6 +68,15 @@ Make sure that Talos loads VRF kernel module:
     apiVersion: v1alpha1
     kind: KernelModuleConfig
     name: vrf
+
+To turn off the default CNI setup, use config patch:
+
+.. code::
+
+    ---
+    apiVersion: v1alpha1
+    kind: KubeFlannelCNIConfig
+    $patch: delete
 
 After running `talosctl ... health`, continue with the standard Kubernetes
 install from the section above and run `kubectl apply -k ...`
@@ -95,6 +96,15 @@ Allocated IP blocks:
     vrf-200-10-150-0-64-26    10.150.0.64/26    k8s02   200   62          62
     vrf-42-10-244-0-0-26      10.244.0.0/26     k8s03   42    4           62
     vrf-42-10-244-0-64-26     10.244.0.64/26    k8s02   42    4           62
+
+CNI node status reports:
+
+.. code::
+
+    $ kubectl get cninodestatuses.cni.pyroute2.org
+    NAME   VRF         FORWARDING   UPLINK    SYSTEMVRF
+    k8s02  Supported   Enabled      vlan101   vrf-42
+    k8s03  Supported   Enabled      vlan101   vrf-42
 
 Access FRR shell:
 
