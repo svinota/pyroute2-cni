@@ -203,22 +203,11 @@ there is no CNI installed yet.
 Install CNI
 -----------
 
-These manifests install the CRDs first so the API objects exist before the
-controller starts reconciling them, and then install the CNI itself:
+Follow the :ref:`stable installation instructions <standard-kubernetes-install>`,
+then wait for the CNI pods to become ready:
 
 .. code-block::
 
-    # install required CRDs
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.4/
-
-    # wait for the CRD to become established
-    kubectl wait --for=condition=Established crd/ipblocks.ipam.pyroute2.org
-    kubectl wait --for=condition=Established crd/policyreplications.cni.pyroute2.org
-
-    # install the CNI namespace, RBAC, configs and other manifests
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/dev/
-
-    # wait for the CNI to start
     kubectl -n pyroute2-cni wait --for=condition=Ready pods --all
 
 .. _quickstart-list-crds:

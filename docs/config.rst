@@ -28,11 +28,8 @@ The active file is written under:
 Prerequisites
 -------------
 
-Use CRDs version `0.3` or newer:
-
-.. code-block::
-
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.2/
+Install the 0.4 CRD bundle and workloads using the
+:ref:`stable installation instructions <standard-kubernetes-install>`.
 
 Ensure both controllers are running:
 

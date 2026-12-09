@@ -18,6 +18,8 @@ Requirements
 Install
 =======
 
+.. _standard-kubernetes-install:
+
 Standard Kubernetes install
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -30,14 +32,14 @@ Development version:
     kubectl wait --for=condition=Established crd/policyreplications.cni.pyroute2.org
     kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/dev/
 
-Stable version:
+Stable version (0.4.1):
 
 .. code::
 
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.4/
+    kubectl apply -k 'https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.4
     kubectl wait --for=condition=Established crd/ipblocks.ipam.pyroute2.org
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/0.4.0/
-
+    kubectl wait --for=condition=Established crd/policyreplications.cni.pyroute2.org
+    kubectl apply -k 'https://github.com/svinota/pyroute2-cni/kubernetes/releases/0.4.1
 
 This waits for the CRD to become established before applying the namespace,
 RBAC, ConfigMaps, controller deployments, and DaemonSet.
