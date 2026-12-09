@@ -168,7 +168,7 @@ The replication contract is:
   namespaces. Referencing them does not exclude them from normal enforcement.
 * Do not create a copy of a source policy in its own namespace, even when
   that namespace matches the destination selector.
-* Use deterministic ``polrep-<hash>`` copy names and an ``ownerReference`` to
+* Use deterministic ``replica-<hash>`` copy names and an ``ownerReference`` to
   the PolicyReplication. Set the ``cni.pyroute2.org/policy-replication-uid``
   owner UID label and ``cni.pyroute2.org/policy-source`` annotation. Never
   overwrite or adopt an unrelated object when a name conflicts; report the
