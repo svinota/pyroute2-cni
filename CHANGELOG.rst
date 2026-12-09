@@ -1,6 +1,21 @@
 Changelog
 =========
 
+0.4.1 (2026-12-09)
+------------------
+
+NetworkPolicies improvements.
+
+Added
+~~~~~
+
+- NetworkPolicies: IPv4 ingress ``ipBlock.cidr`` and ``except`` support
+
+Fixed
+~~~~~
+
+- NetworkPolicies: include IPBlock gateways into the allow list
+
 0.4.0 (2026-12-03)
 ------------------
 
