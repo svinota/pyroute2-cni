@@ -29,6 +29,9 @@ Core capabilities
   interoperability with modern L2/L3 service fabrics and data center networks.
 * **Multi-tenant operation**: The design supports large-scale multi-tenancy,
   including overlapping IP address spaces across independent tenants.
+* **NetworkPolicy ingress**: :ref:`IPv4 TCP/UDP ingress filtering <network-policy>`
+  for managed pods, with selector peers and IPv4 CIDR rules. Egress is not
+  enforced.
 
 Architectural principles
 ------------------------
@@ -55,7 +58,6 @@ Non-goals
 
 pyroute2-cni is not intended to be:
 
-- A Kubernetes NetworkPolicy implementation
 - An L7 security or service mesh platform
 - An application observability framework
 
@@ -66,5 +68,6 @@ pyroute2-cni is not intended to be:
    general
    architecture
    config
+   network-policy
    rr-lab
    decisions
