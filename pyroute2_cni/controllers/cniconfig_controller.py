@@ -1,7 +1,10 @@
 import asyncio
 import logging
+from base64 import b64encode
 from configparser import ConfigParser
+from secrets import token_bytes
 
+from kubernetes import client as k8s_client
 from kubernetes.client.exceptions import ApiException
 
 from pyroute2_cni.config_defaults import DEFAULT_SELECTION_NAME
@@ -29,6 +32,48 @@ class CNIConfigController(BaseCRDWatchController[CNIConfig]):
 
     def _parse_payload(self, obj: dict[str, object]) -> CNIConfig | None:
         return parse_cni_config(obj)
+
+    def ensure_strongswan_psk(self) -> None:
+        if not self.config.getboolean(
+            'network', 'ipsec_policy_enabled', fallback=False
+        ):
+            return
+
+        namespace = 'pyroute2-cni'
+        name = 'strongswan-psk'
+        api = k8s_client.CoreV1Api(self.custom_api.api_client)
+        try:
+            api.read_namespaced_secret(name, namespace)
+            return
+        except ApiException as e:
+            if e.status != 404:
+                raise
+
+        psk = b64encode(token_bytes(32)).decode('ascii')
+        body = k8s_client.V1Secret(
+            metadata=k8s_client.V1ObjectMeta(name=name),
+            type='Opaque',
+            string_data={
+                'psk.conf': (
+                    'secrets {\n'
+                    '    ike-poc {\n'
+                    '        id = pyroute2-cni\n'
+                    f'        secret = 0s{psk}\n'
+                    '    }\n'
+                    '}\n'
+                ),
+            },
+        )
+        try:
+            api.create_namespaced_secret(namespace, body)
+        except ApiException as e:
+            if e.status == 409:
+                return
+            # Do not log an API response that might include credential data.
+            raise RuntimeError(
+                f'Failed to create Secret {namespace}/{name}: HTTP {e.status}'
+            ) from None
+        logging.info('Created Secret %s/%s', namespace, name)
 
     async def resync(self) -> None:
         logging.info('Running resync')

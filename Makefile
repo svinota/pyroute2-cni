@@ -45,6 +45,17 @@ image-clean:
 ghcr-clean:
 	for i in `gh api -H 'Accept: application/vnd.github+json' /user/packages/container/pyroute2-cni/versions --jq '.[] | [.id, .metadata.container.tags[0]] | @csv' | awk -F, 'NR==FNR {tags[$$1]; next} {tag=$$2; gsub(/"/, "", tag); if (!(tag in tags)) print($$1":"tag)}' tags -`; do echo -n "DEL `echo $$i | sed 's/.*://'`: "; gh api -H 'Accept: application/vnd.github+json' -X DELETE /user/packages/container/pyroute2-cni/versions/`echo $$i | sed 's/:.*//'`; echo $$?; done
 
+.PHONY: strongswan-image-version
+strongswan-image-version:
+	echo `cat images/strongswan/VERSION | awk -F . '{print($$1"."$$2"."$$3 + 1)}'` >images/strongswan/VERSION
+
+.PHONY: strongswan-image-build
+strongswan-image-build: strongswan-image-version
+	pushd images/strongswan; \
+		podman build -t ghcr.io/svinota/pyroute2-strongswan:`cat VERSION` .; \
+		podman push ghcr.io/svinota/pyroute2-strongswan:`cat VERSION`; \
+		popd
+
 .PHONY: frr-image-version
 frr-image-version:
 	echo `cat images/frr/VERSION | awk -F . '{print($$1"."$$2"."$$3 + 1)}'` >images/frr/VERSION

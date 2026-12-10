@@ -1,0 +1,37 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pyroute2-replicator-sa
+  namespace: pyroute2-cni
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pyroute2-replicator-clusterrole
+rules:
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["cni.pyroute2.org"]
+    resources: ["policyreplications"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["cni.pyroute2.org"]
+    resources: ["policyreplications/status"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pyroute2-replicator-binding
+subjects:
+  - kind: ServiceAccount
+    name: pyroute2-replicator-sa
+    namespace: pyroute2-cni
+roleRef:
+  kind: ClusterRole
+  name: pyroute2-replicator-clusterrole
+  apiGroup: rbac.authorization.k8s.io

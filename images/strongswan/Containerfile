@@ -1,0 +1,8 @@
+FROM alpine:latest
+
+RUN apk add --no-cache strongswan
+
+COPY strongswan.conf /etc/strongswan.conf
+COPY swanctl.conf /etc/swanctl/swanctl.conf
+
+ENTRYPOINT ["/usr/lib/strongswan/charon"]

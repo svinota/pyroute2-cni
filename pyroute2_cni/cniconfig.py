@@ -10,6 +10,7 @@ from pyroute2_cni.controllers.cniconfig_controller import CNIConfigController
 
 async def main(config: ConfigParser) -> None:
     controller = CNIConfigController(config)
+    await asyncio.to_thread(controller.ensure_strongswan_psk)
     watch_queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
     ready = asyncio.Event()
     watch_task = asyncio.create_task(controller.watch(watch_queue, ready))
