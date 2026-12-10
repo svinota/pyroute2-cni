@@ -4,9 +4,9 @@ from base64 import b64encode
 from configparser import ConfigParser
 from secrets import token_bytes
 
-from kubernetes import client as k8s_client
 from kubernetes.client.exceptions import ApiException
 
+from kubernetes import client as k8s_client
 from pyroute2_cni.config_defaults import DEFAULT_SELECTION_NAME
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
 from pyroute2_cni.crds.cni_config import (
@@ -41,7 +41,7 @@ class CNIConfigController(BaseCRDWatchController[CNIConfig]):
 
         namespace = 'pyroute2-cni'
         name = 'strongswan-psk'
-        api = k8s_client.CoreV1Api(self.custom_api.api_client)
+        api = k8s_client.CoreV1Api()
         try:
             api.read_namespaced_secret(name, namespace)
             return
@@ -61,7 +61,7 @@ class CNIConfigController(BaseCRDWatchController[CNIConfig]):
                     f'        secret = 0s{psk}\n'
                     '    }\n'
                     '}\n'
-                ),
+                )
             },
         )
         try:

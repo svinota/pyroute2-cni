@@ -15,4 +15,5 @@ pydantic
 pydantic-settings
 kubernetes
 kubernetes-stubs
+vici==6.0.3
 ipaddress

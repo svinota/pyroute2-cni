@@ -191,6 +191,11 @@ def test_main_stops_registered_tasks(monkeypatch, config, outcome):
     stopped = set()
     add_signal = MagicMock()
     readiness_at_signal = []
+    ipsec_enabled = outcome == 'signal'
+    config['network'] = {
+        'node_name': 'test-node',
+        'ipsec_policy_enabled': str(ipsec_enabled),
+    }
 
     async def watch(queue, ready):
         task = asyncio.current_task()
@@ -214,6 +219,17 @@ def test_main_stops_registered_tasks(monkeypatch, config, outcome):
             await asyncio.Event().wait()
         finally:
             stopped.add(task.get_name())
+
+    async def run_ipsec():
+        await periodic(None, 0, '')
+
+    request_reconcile = MagicMock()
+    ipsec_factory = MagicMock(
+        return_value=SimpleNamespace(
+            run=run_ipsec, request_reconcile=request_reconcile
+        )
+    )
+    monkeypatch.setattr(server, 'IPSecController', ipsec_factory)
 
     controller = SimpleNamespace(
         watch=watch, reconcile_firewall=AsyncMock(return_value=1)
@@ -308,6 +324,13 @@ def test_main_stops_registered_tasks(monkeypatch, config, outcome):
             'periodic:ipblock-gc',
             'periodic:vrf-firewall',
         } <= started.keys()
+        if ipsec_enabled:
+            ipsec_factory.assert_called_once_with('test-node')
+            assert server.NodeController.call_args.args[1] is request_reconcile
+            assert 'ipsec' in started
+        else:
+            ipsec_factory.assert_not_called()
+            assert 'ipsec' not in started
         assert all(task.done() for task in started.values())
         assert stopped == started.keys()
         assert not readiness.call_args.args[0].is_set()

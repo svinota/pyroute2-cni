@@ -541,7 +541,9 @@ def test_snapshot_uses_ipblocks_and_ignores_host_network(controller, pool):
         }
     )
 
-    policies, pods, namespaces, allocations, bridges, gateways = controller.snapshot()
+    policies, pods, namespaces, allocations, bridges, gateways = (
+        controller.snapshot()
+    )
 
     assert policies[0]['metadata']['name'] == 'deny-ingress'
     assert set(pods) == {'pod-1'}

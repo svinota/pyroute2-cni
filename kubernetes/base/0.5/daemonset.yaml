@@ -129,6 +129,9 @@ spec:
           mountPath: /pyroute2-cni/config
         - name: frr-templates
           mountPath: /pyroute2-cni/templates
+        - name: strongswan-vici
+          mountPath: /run/strongswan-vici
+          readOnly: true
 
       - name: strongswan
         image: ghcr.io/svinota/pyroute2-strongswan:0.1.0
@@ -140,6 +143,8 @@ spec:
             drop: [ALL]
             add: [NET_ADMIN, NET_BIND_SERVICE]
         volumeMounts:
+        - name: strongswan-vici
+          mountPath: /run/strongswan-vici
         - name: strongswan-peers
           mountPath: /etc/swanctl/peers.d
         - name: strongswan-psk
@@ -165,6 +170,8 @@ spec:
         configMap:
           name: frr-config
       - name: strongswan-peers
+        emptyDir: {}
+      - name: strongswan-vici
         emptyDir: {}
       - name: strongswan-psk
         secret:

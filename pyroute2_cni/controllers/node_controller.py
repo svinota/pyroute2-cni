@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import threading
-from configparser import ConfigParser
+from collections.abc import Callable
 
 from kubernetes import client as k8s_client
 from pyroute2_cni.controllers.watch_helper import run_watch_loop
@@ -9,9 +9,13 @@ from pyroute2_cni.managers.frr_manager import FRRManager
 
 
 class NodeController:
-    def __init__(self, config: ConfigParser, frr_manager: FRRManager) -> None:
-        self.config = config
+    def __init__(
+        self,
+        frr_manager: FRRManager,
+        on_node_change: Callable[[], None] | None = None,
+    ) -> None:
         self.frr_manager = frr_manager
+        self.on_node_change = on_node_change
 
     def _watch_worker(
         self,
@@ -25,12 +29,14 @@ class NodeController:
             node_list = v1.list_node()
             rv = getattr(node_list.metadata, 'resource_version', None) or ''
             logging.info('node watch relisted at rv=%s', rv)
+            if self.on_node_change is not None and not stop_event.is_set():
+                loop.call_soon_threadsafe(self.on_node_change)
             return rv
 
         run_watch_loop(
             watch_name='node',
             list_fn=v1.list_node,
-            event_handler=lambda event: self._handle_watch_event(event),
+            event_handler=self._handle_watch_event,
             queue=queue,
             loop=loop,
             stop_event=stop_event,
@@ -76,6 +82,8 @@ class NodeController:
                 event = await queue.get()
                 if event is None:
                     break
+                if self.on_node_change is not None:
+                    self.on_node_change()
                 event_type, name = event
                 logging.info(
                     'Node controller: node=%s event=%s', event_type, name

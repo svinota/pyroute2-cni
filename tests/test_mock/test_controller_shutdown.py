@@ -156,7 +156,7 @@ def test_watch_joins_are_concurrent_and_off_event_loop(monkeypatch, kind):
         controller = module.NamespaceController(config)
     elif kind == 'node':
         module = node_controller
-        controller = module.NodeController(config, MagicMock())
+        controller = module.NodeController(MagicMock())
     else:
         module = network_policy_controller
         monkeypatch.setattr(module.k8s_client, 'NetworkingV1Api', MagicMock())

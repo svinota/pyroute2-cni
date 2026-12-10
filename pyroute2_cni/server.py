@@ -29,6 +29,7 @@ from pyroute2_cni.config_defaults import (
 from pyroute2_cni.controllers.cniconfigselection_controller import (
     CNIConfigSelectionController,
 )
+from pyroute2_cni.controllers.ipsec_controller import IPSecController
 from pyroute2_cni.controllers.namespace_controller import NamespaceController
 from pyroute2_cni.controllers.node_controller import NodeController
 from pyroute2_cni.controllers.vrf_controller import VRFController
@@ -489,7 +490,14 @@ async def main(config: ConfigParser) -> None:
             node_status, window_seconds=traffic_window
         )
         namespace_controller = NamespaceController(config)
-        node_controller = NodeController(config, frr_manager)
+        on_node_change = None
+        if config.getboolean(
+            'network', 'ipsec_policy_enabled', fallback=False
+        ):
+            ipsec_controller = IPSecController(config['network']['node_name'])
+            on_node_change = ipsec_controller.request_reconcile
+            start_task('ipsec', ipsec_controller.run())
+        node_controller = NodeController(frr_manager, on_node_change)
         vrfnodeconfig_controller = VRFNodeConfigController(config, frr_manager)
         vrfroutingpolicy_controller = VRFRoutingPolicyController(config)
         cniconfigselection_controller = CNIConfigSelectionController(config)
