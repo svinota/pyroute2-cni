@@ -3,6 +3,7 @@ kind: Kustomization
 
 resources:
   - crd.yaml
+  - ipsec-policy.yaml
 
 labels:
   - pairs:

@@ -23,6 +23,7 @@ define render_dev_kustomization
 		sed "\
 			s/{cni_image}/$$(cat images/cni/VERSION)/;\
 			s/{frr_image}/$$(cat images/frr/VERSION)/;\
+			s/{strongswan_image}/$$(cat images/strongswan/VERSION)/;\
 			s/{cni_version}/$$(cat VERSION)/;\
 		" >kubernetes/releases/dev/kustomization.yaml;\
 	}

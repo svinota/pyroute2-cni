@@ -1,0 +1,7 @@
+apiVersion: cni.pyroute2.org/v1alpha1
+kind: IPSecPolicy
+metadata:
+  name: default-vtep
+spec:
+  protocol: UDP
+  destinationPorts: [4789]

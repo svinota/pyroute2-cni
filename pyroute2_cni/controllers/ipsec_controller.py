@@ -8,8 +8,10 @@ from ipaddress import ip_address
 from random import uniform
 
 import vici  # type: ignore[import-untyped]
+from vici.exception import CommandException  # type: ignore[import-untyped]
 
 from kubernetes import client as k8s_client
+from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
 
 VICI_SOCKET = '/run/strongswan-vici/charon.vici'
 # VICI connection name = 255 bytes
@@ -17,19 +19,29 @@ VICI_SOCKET = '/run/strongswan-vici/charon.vici'
 # => we can use 2 bytes for the prefix w/o hashing the node name
 VICI_CONNECTION_PREFIX = 'p-'
 IPSEC_RESYNC_SECONDS = 30
-IPSEC_VXLAN_PORT = 4791
 MAX_INITIATIONS = 4
 INITIATE_TIMEOUT_MS = 3000
 
 
-class IPSecController:
+class IPSecController(BaseCRDWatchController[str]):
+    plural = 'ipsecpolicies'
+    watch_name = 'ipsec-policy'
+    watch_retry_delay = 1.0
+
     def __init__(self, node_name: str) -> None:
+        super().__init__()
         self.node_name = node_name
-        self._applied: dict[str, tuple[str, str]] = {}
+        self._applied: dict[str, tuple[str, str, tuple[int, ...]]] = {}
         self._refresh = asyncio.Event()
 
     def request_reconcile(self) -> None:
         self._refresh.set()
+
+    async def ensure(self, name: str) -> None:
+        self.request_reconcile()
+
+    async def remove(self, name: str) -> None:
+        self.request_reconcile()
 
     @staticmethod
     @contextmanager
@@ -44,6 +56,25 @@ class IPSecController:
             yield vici.Session(sock)
 
     def _reconcile(self) -> dict[tuple[str, tuple[str, str]], str | None]:
+        policies = self.custom_api.list_cluster_custom_object(
+            self.group, self.version, self.plural
+        )
+        ports = tuple(
+            sorted(
+                {
+                    port
+                    for policy in policies['items']
+                    if policy['spec']['protocol'] == 'UDP'
+                    for port in policy['spec']['destinationPorts']
+                }
+            )
+        )
+        desired = self._node_endpoints() if ports else {}
+        if desired is None:
+            return {}
+        return self._reconcile_connections(desired, ports)
+
+    def _node_endpoints(self) -> dict[str, tuple[str, str]] | None:
         nodes = k8s_client.CoreV1Api().list_node()
         addresses = {}
         for node in nodes.items:
@@ -69,12 +100,21 @@ class IPSecController:
             logging.warning(
                 'No Node IP for local IKE endpoint %s', self.node_name
             )
-            return {}
-        desired = {
+            return None
+        return {
             f'{VICI_CONNECTION_PREFIX}{name}': (local_addr, remote_addr)
             for name, remote_addr in addresses.items()
         }
+
+    def _reconcile_connections(
+        self, desired: dict[str, tuple[str, str]], ports: tuple[int, ...]
+    ) -> dict[tuple[str, tuple[str, str]], str | None]:
         auth = {'auth': 'psk', 'id': 'pyroute2-cni'}
+        child_names = {
+            f'vxlan-{direction}-{port}'
+            for port in ports
+            for direction in ('out', 'in')
+        }
         expected = {}
         with self._session() as session:
             loaded = {
@@ -86,21 +126,22 @@ class IPSecController:
                 local, remote = endpoints
                 local_host = f'{local}/{ip_address(local).max_prefixlen}'
                 remote_host = f'{remote}/{ip_address(remote).max_prefixlen}'
-                vxlan_udp = f'[udp/{IPSEC_VXLAN_PORT}]'
-                # Both senders use 4791 as the destination port.
-                children = {
-                    'vxlan-out': (
+                # Each direction matches the sender's UDP destination port.
+                children = {}
+                for port in ports:
+                    vxlan_udp = f'[udp/{port}]'
+                    children[f'vxlan-out-{port}'] = (
                         f'{local_host}[udp]',
                         f'{remote_host}{vxlan_udp}',
-                    ),
-                    'vxlan-in': (
+                    )
+                    children[f'vxlan-in-{port}'] = (
                         f'{local_host}{vxlan_udp}',
                         f'{remote_host}[udp]',
-                    ),
-                }
+                    )
                 if self.node_name < name[len(VICI_CONNECTION_PREFIX) :]:
                     expected[name] = children
-                if name in loaded and self._applied.get(name) == endpoints:
+                target = (local, remote, ports)
+                if name in loaded and self._applied.get(name) == target:
                     continue
                 self._applied.pop(name, None)
                 session.load_conn(
@@ -129,18 +170,26 @@ class IPSecController:
                         }
                     }
                 )
-                self._applied[name] = endpoints
+                self._applied[name] = target
 
             for name in sorted(loaded - desired.keys()):
                 session.unload_conn({'name': name})
-            self._applied = desired
+                self._applied.pop(name, None)
 
-            if not expected:
-                return {}
             pending = set()
             installed: dict[str, set[str]] = {}
+            # Drain list-sas before issuing commands on the same VICI socket.
+            retired = []
             for entry in session.list_sas():
                 for name, ike in entry.items():
+                    if not name.startswith(VICI_CONNECTION_PREFIX):
+                        continue
+                    for child in ike['child-sas'].values():
+                        child_name = child['name'].decode('utf-8')
+                        if child_name not in child_names:
+                            retired.append(
+                                (name, child_name, child['uniqueid'])
+                            )
                     if name not in expected:
                         continue
                     if (ike['local-host'], ike['remote-host']) != tuple(
@@ -162,6 +211,19 @@ class IPSecController:
                             installed.setdefault(name, set()).add(child_name)
                         elif child['state'] == b'INSTALLING':
                             pending.add(name)
+            for name, child_name, child_id in retired:
+                try:
+                    for _ in session.terminate(
+                        {
+                            'child-id': child_id,
+                            'timeout': str(INITIATE_TIMEOUT_MS),
+                        }
+                    ):
+                        pass
+                except CommandException as error:
+                    logging.warning(
+                        'IKE retire %s/%s failed: %s', name, child_name, error
+                    )
 
         missing: dict[tuple[str, tuple[str, str]], str | None] = {}
         for name, children in expected.items():
@@ -189,6 +251,9 @@ class IPSecController:
         loop = asyncio.get_running_loop()
         active: dict[str, asyncio.Task[None]] = {}
         retries: dict[tuple[str, tuple[str, str], str], tuple[int, float]] = {}
+        policy_watch = asyncio.create_task(
+            self.watch(asyncio.Queue(), asyncio.Event())
+        )
 
         async def initiate(
             name: str, endpoints: tuple[str, str], child: str
@@ -242,7 +307,7 @@ class IPSecController:
                 except asyncio.TimeoutError:
                     pass
         finally:
-            tasks = list(active.values())
+            tasks = [policy_watch, *active.values()]
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

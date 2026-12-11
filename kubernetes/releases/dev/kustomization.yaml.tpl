@@ -2,13 +2,15 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 resources:
-  - ../../base/0.4
+  - ../../base/0.5
 
 images:
   - name: ghcr.io/svinota/pyroute2-cni
     newTag: {cni_image}
   - name: ghcr.io/svinota/pyroute2-frr
     newTag: {frr_image}
+  - name: ghcr.io/svinota/pyroute2-strongswan
+    newTag: {strongswan_image}
 
 
 labels:

@@ -1,0 +1,43 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: ipsecpolicies.cni.pyroute2.org
+spec:
+  group: cni.pyroute2.org
+  scope: Cluster
+  names:
+    plural: ipsecpolicies
+    singular: ipsecpolicy
+    kind: IPSecPolicy
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [protocol, destinationPorts]
+              properties:
+                protocol:
+                  type: string
+                  enum: [UDP]
+                destinationPorts:
+                  type: array
+                  description: >-
+                    UDP destination ports for traffic between cluster nodes.
+                    Ports 500 and 4500 are reserved for IKE and NAT-T.
+                  minItems: 1
+                  x-kubernetes-list-type: set
+                  items:
+                    type: integer
+                    anyOf:
+                      - minimum: 1
+                        maximum: 499
+                      - minimum: 501
+                        maximum: 4499
+                      - minimum: 4501
+                        maximum: 65535

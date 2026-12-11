@@ -16,6 +16,7 @@ class BaseCRDWatchController(Generic[T]):
     version = 'v1alpha1'
     plural = ''
     watch_name = 'crd'
+    watch_retry_delay = 0.0
 
     def __init__(self) -> None:
         self.custom_api = get_custom_objects_api()
@@ -64,6 +65,7 @@ class BaseCRDWatchController(Generic[T]):
             loop=loop,
             stop_event=stop_event,
             refresh_resource_version=refresh_resource_version,
+            retry_delay=self.watch_retry_delay,
         )
 
     def _handle_watch_event(

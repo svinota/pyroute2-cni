@@ -23,6 +23,7 @@ def run_watch_loop(
     initial_resource_version: str = '',
     refresh_resource_version: Callable[[], str] | None = None,
     load_config: bool = True,
+    retry_delay: float = 0.0,
 ) -> None:
     def notify(item: tuple[str, T] | None) -> None:
         if stop_event.is_set():
@@ -68,7 +69,16 @@ def run_watch_loop(
                         f'resetting: {e}'
                     )
                     if refresh_resource_version is not None:
-                        resource_version = refresh_resource_version()
+                        try:
+                            resource_version = refresh_resource_version()
+                        except Exception as error:
+                            if not retry_delay:
+                                raise
+                            logging.warning(
+                                '%s watch relist failed: %s', watch_name, error
+                            )
+                            stop_event.wait(retry_delay)
+                            resource_version = ''
                     else:
                         resource_version = ''
                     continue
@@ -76,11 +86,15 @@ def run_watch_loop(
                     f'{watch_name} watch api exception, restarting '
                     f'rv={resource_version}: {e}'
                 )
+                if retry_delay:
+                    stop_event.wait(retry_delay)
             except Exception as e:
                 logging.warning(
                     f'{watch_name} watch failed, restarting '
                     f'rv={resource_version}: {e}'
                 )
+                if retry_delay:
+                    stop_event.wait(retry_delay)
     finally:
         watcher.stop()
         notify(None)
