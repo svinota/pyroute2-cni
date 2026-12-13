@@ -1,8 +1,12 @@
-FROM frrouting/frr:v8.4.0
+FROM debian:trixie
 
 USER root
 
-RUN apk add socat curl
+RUN apt-get update
+RUN apt-get install -y socat curl
+RUN curl -s https://deb.frrouting.org/frr/keys.gpg | tee /usr/share/keyrings/frrouting.gpg > /dev/null
+RUN echo deb '[signed-by=/usr/share/keyrings/frrouting.gpg]' https://deb.frrouting.org/frr trixie frr-10.7 | tee -a /etc/apt/sources.list.d/frr.list
+RUN apt-get install -y frr frr-pythontools
 
 COPY init /init
 COPY handle-command /handle-command
