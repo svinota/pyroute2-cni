@@ -1,10 +1,13 @@
 import asyncio
+import base64
+import hashlib
 import logging
 import socket
 import struct
 from collections.abc import Iterator
 from contextlib import contextmanager
 from ipaddress import ip_address
+from itertools import count
 from random import uniform
 
 import vici  # type: ignore[import-untyped]
@@ -12,15 +15,54 @@ from vici.exception import CommandException  # type: ignore[import-untyped]
 
 from kubernetes import client as k8s_client
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
+from pyroute2_cni.crds.vrf_node_config import parse_vrf_node_config
+from pyroute2_cni.kubernetes import get_custom_objects_api
 
 VICI_SOCKET = '/run/strongswan-vici/charon.vici'
 # VICI connection name = 255 bytes
 # K8s node name = 253 bytes
 # => we can use 2 bytes for the prefix w/o hashing the node name
-VICI_CONNECTION_PREFIX = 'p-'
+VICI_CONNECTION_PREFIX = 'pr2'
+VICI_MAX_CONNECTION_BASE_LEN = 200
 IPSEC_RESYNC_SECONDS = 30
 MAX_INITIATIONS = 4
 INITIATE_TIMEOUT_MS = 3000
+HASH_DIGEST_SIZE = 16
+
+
+class ConnectionName:
+
+    hash_digest_size = 16
+    hash_digest_len = 22
+    uif_len = 8
+    id_left = 31  # hash_digest_len + separator + uif_len
+    id_right = 9  # separator + uif_len
+
+    @classmethod
+    def is_encoded(cls, name: str) -> bool:
+        return name.startswith(VICI_CONNECTION_PREFIX)
+
+    @classmethod
+    def get_id(cls, name: str) -> str:
+        if not cls.is_encoded(name):
+            name = cls.encode(name, 0)
+        return name[-cls.id_left : -cls.id_right]
+
+    @classmethod
+    def compare(cls, left: str, right: str) -> bool:
+        return cls.get_id(left) < cls.get_id(right)
+
+    @classmethod
+    def encode(cls, name: str, counter: int) -> str:
+        raw_hash = hashlib.blake2s(
+            name.encode('ascii'), digest_size=HASH_DIGEST_SIZE
+        )
+        safe_hash = (
+            base64.urlsafe_b64encode(raw_hash.digest()).decode().rstrip('=')
+        )
+        return '-'.join(
+            (VICI_CONNECTION_PREFIX, name[:150], safe_hash, f'{counter:08d}')
+        )
 
 
 class IPSecController(BaseCRDWatchController[str]):
@@ -75,36 +117,80 @@ class IPSecController(BaseCRDWatchController[str]):
         return self._reconcile_connections(desired, ports)
 
     def _node_endpoints(self) -> dict[str, tuple[str, str]] | None:
+        #
+        # Here we return endpoint pairs.
+        #
+        # 1. InternalIP for the Node | other nodes
+        # 2. ExternalIP for the Node | other nodes
+        # 3. VRFNodeConfig interface local address pairs
+        node_specs: dict[str, dict[str, set[str]]] = {}
+
+        # Fetch addresses from Nodes
         nodes = k8s_client.CoreV1Api().list_node()
-        addresses = {}
         for node in nodes.items:
             if not node.metadata or not node.metadata.name or not node.status:
                 continue
-            node_addresses = node.status.addresses or []
-            for kind in ('InternalIP', 'ExternalIP'):
-                for address in node_addresses:
-                    if address.type != kind:
-                        continue
-                    try:
-                        addresses[node.metadata.name] = str(
-                            ip_address(address.address)
-                        )
-                    except ValueError:
-                        continue
-                    break
-                if node.metadata.name in addresses:
-                    break
+            if node.metadata.name not in node_specs:
+                node_specs[node.metadata.name] = {
+                    'InternalIP': set(),
+                    'ExternalIP': set(),
+                    'VTEP': set(),
+                }
+            for address in node.status.addresses or []:
+                if address.type not in node_specs[node.metadata.name]:
+                    continue
+                node_specs[node.metadata.name][address.type].add(
+                    address.address
+                )
 
-        local_addr = addresses.pop(self.node_name, None)
-        if local_addr is None:
+        # Fetch addresses from VRFNodeConfigs
+        api = get_custom_objects_api()
+        for item in api.list_cluster_custom_object(
+            'cni.pyroute2.org', 'v1alpha1', 'vrfnodeconfigs'
+        ).get('items', []):
+            vrnc = parse_vrf_node_config(item)
+            if vrnc.node_ref.name not in node_specs:
+                logging.warning(
+                    'Skip extra VRFNodeConfig name=%s nodeRef=%s ',
+                    vrnc.name,
+                    vrnc.node_ref.name,
+                )
+                continue
+            for interface in vrnc.interfaces:
+                node_specs[vrnc.node_ref.name]['VTEP'].add(interface.local)
+
+        local_spec = node_specs.pop(self.node_name, None)
+        if local_spec is None:
             logging.warning(
-                'No Node IP for local IKE endpoint %s', self.node_name
+                'No IPs collected for local IKE endpoint %s', self.node_name
             )
             return None
-        return {
-            f'{VICI_CONNECTION_PREFIX}{name}': (local_addr, remote_addr)
-            for name, remote_addr in addresses.items()
-        }
+
+        ret: dict[str, tuple[str, str]] = {}
+        counter = count()
+
+        for remote_name_base, remote_spec in node_specs.items():
+            if len(remote_name_base) > VICI_MAX_CONNECTION_BASE_LEN:
+                remote_name_base = (
+                    remote_name_base[: VICI_MAX_CONNECTION_BASE_LEN - 3]
+                    + '...'
+                )
+            for kind in sorted(local_spec.keys()):
+                for local_ts, remote_ts in zip(
+                    sorted(local_spec[kind]), sorted(remote_spec[kind])
+                ):
+                    connection_name = ConnectionName().encode(
+                        remote_name_base, next(counter)
+                    )
+                    logging.info(
+                        'Desired connection=%s local_ts=%s remote_ts=%s',
+                        connection_name,
+                        local_ts,
+                        remote_ts,
+                    )
+                    ret[connection_name] = (local_ts, remote_ts)
+
+        return ret
 
     def _reconcile_connections(
         self, desired: dict[str, tuple[str, str]], ports: tuple[int, ...]
@@ -138,19 +224,25 @@ class IPSecController(BaseCRDWatchController[str]):
                         f'{local_host}{vxlan_udp}',
                         f'{remote_host}[udp]',
                     )
-                if self.node_name < name[len(VICI_CONNECTION_PREFIX) :]:
+                if ConnectionName.compare(self.node_name, name):
                     expected[name] = children
                 target = (local, remote, ports)
                 if name in loaded and self._applied.get(name) == target:
                     continue
                 self._applied.pop(name, None)
+                logging.info(
+                    'Load connection name=%s local=%s remote=%s ports=%s',
+                    name,
+                    local,
+                    remote,
+                    ports,
+                )
                 session.load_conn(
                     {
                         name: {
                             'version': '2',
                             'local_addrs': [local],
                             'remote_addrs': [remote],
-                            'childless': 'allow',
                             'dpd_delay': '15s',
                             # All nodes share the same IKE identity.
                             'unique': 'never',
@@ -173,6 +265,7 @@ class IPSecController(BaseCRDWatchController[str]):
                 self._applied[name] = target
 
             for name in sorted(loaded - desired.keys()):
+                logging.info('Unload connection name=%s', name)
                 session.unload_conn({'name': name})
                 self._applied.pop(name, None)
 
@@ -219,10 +312,18 @@ class IPSecController(BaseCRDWatchController[str]):
                             'timeout': str(INITIATE_TIMEOUT_MS),
                         }
                     ):
-                        pass
+                        logging.info(
+                            'Terminate SAS name=%s child_name=%s child_id=%s',
+                            name,
+                            child_name,
+                            child_id,
+                        )
                 except CommandException as error:
-                    logging.warning(
-                        'IKE retire %s/%s failed: %s', name, child_name, error
+                    logging.error(
+                        'Terminate SAS failed name=%s child_name=%s error=%s',
+                        name,
+                        child_name,
+                        error,
                     )
 
         missing: dict[tuple[str, tuple[str, str]], str | None] = {}
@@ -245,7 +346,7 @@ class IPSecController(BaseCRDWatchController[str]):
                     'timeout': str(INITIATE_TIMEOUT_MS),
                 }
             ):
-                pass
+                logging.info('Initiate SAS name=%s child=%s', name, child)
 
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
