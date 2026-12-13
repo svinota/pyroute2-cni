@@ -43,6 +43,10 @@ Index
      - Title
      - Status
      - Implementation
+   * - :ref:`20261211-01 <decision-20261211-01>`
+     - Select inter-node IPsec traffic by protocol and destination port
+     - accepted
+     - implemented
    * - :ref:`20261203-01 <decision-20261203-01>`
      - Replicate standard NetworkPolicies with PolicyReplication
      - accepted
@@ -117,6 +121,87 @@ Copy this block for new entries.
 
 Entries
 -------
+
+.. _decision-20261211-01:
+
+20261211-01: Select inter-node IPsec traffic by protocol and destination port
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:Status: accepted
+:Implementation: implemented
+
+Context
+^^^^^^^
+
+Inter-node VXLAN needs encryption without reserving a separate UDP port for
+IPsec. Ordinary Linux XFRM policies can match the outer IP addresses and UDP
+ports, but not the VNI inside the UDP payload. Two VNIs using the same VTEP
+pair and port cannot be selected independently by those policies.
+
+Decision
+^^^^^^^^
+
+Introduce a cluster-scoped ``IPSecPolicy`` in ``cni.pyroute2.org/v1alpha1``.
+Its only spec fields are ``protocol`` (currently ``UDP``) and a nonempty set
+of ``destinationPorts`` (1 through 65535, excluding IKE and NAT-T ports 500
+and 4500). For example, ``destinationPorts: [4789]`` selects VXLAN on its
+standard port without changing ``VRFDomain`` or reserving a new port.
+
+Both endpoints must be addresses selected from Kubernetes Nodes: the agent
+uses an ``InternalIP`` when available and falls back to an ``ExternalIP``.
+The selector applies in both directions; it covers matching UDP traffic,
+not just VXLAN. Explicit endpoints and external peers are out of scope.
+
+With ``ipsec_policy_enabled`` enabled in the ``server-config``, the node-local
+``IPSecController`` reconciles the union of all policy ports through VICI.
+It uses one IKEv2 profile per node pair, with a shared PSK and two mirrored
+ESP CHILD profiles per port so either node can send to that destination port.
+The node whose name sorts first initiates missing CHILD SAs. Unchanged profiles
+are not reloaded. With no policies there is no implicit port or protection rule;
+a failed Kubernetes API read is not treated as an empty policy list.
+
+The MVP does not install an independent fail-closed guard. Matching traffic
+may leave in plaintext if no applicable ESP policy is installed or if that
+policy is bypassed.
+
+Alternatives considered
+^^^^^^^^^^^^^^^^^^^^^^^
+
+* A dedicated VXLAN port: useful in the POC, but it requires changing tunnel
+  configuration and coordinating the port change across nodes.
+* ``VRFDomain.spec.ipsec`` or a ``vrfDomainSelector``: expresses domain-level
+  intent, but still needs distinct outer selectors or packet classification
+  to separate protected and open VNIs on the same endpoints and port.
+* Separate VTEP addresses or explicit dataplane marking: allow the same port
+  to carry protected and open traffic, at the cost of address and EVPN changes
+  or additional packet classification. Revisit if mixed mode is required.
+
+Consequences
+^^^^^^^^^^^^
+
+* All VNIs sharing the selected endpoint pair and port are covered together.
+  VXLAN using VTEP addresses different from the selected Node addresses is
+  not covered by this policy.
+* Policy application is eventually consistent across nodes. The MVP has no
+  independent fail-closed guard: matching traffic can leave in plaintext
+  when an ESP policy is absent or bypassed. A policy object or an established
+  IKE SA alone is not proof of encryption; verify ESP counters and capture
+  traffic on the underlay.
+* The strongSwan image disables ``bypass-lan`` because a subnet-wide bypass
+  can take precedence over the more specific ESP policy in Linux XFRM.
+
+Evidence and references
+^^^^^^^^^^^^^^^^^^^^^^^
+
+* Schema: ``kubernetes/crds/0.5/ipsec-policy.yaml``.
+* Reconciliation: ``pyroute2_cni/controllers/ipsec_controller.py``.
+* strongSwan configuration: ``images/strongswan/strongswan.conf``.
+
+Review trigger
+^^^^^^^^^^^^^^
+
+Revisit before promising fail-closed encryption, or when separate VTEP
+addresses, external peers, or mixed protection on one port are required.
 
 .. _decision-20261203-01:
 

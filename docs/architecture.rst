@@ -58,6 +58,15 @@ The server workflow:
 .. image:: _images/CNI-plugin-flow.svg
    :target: _images/CNI-plugin-flow.svg
 
+Container: strongswan (alpha)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* Runs ``charon`` for IKEv2 authentication, key exchange, and rekeying.
+* Shares a Pod-local VICI Unix socket with the node agent. The PSK Secret is
+  mounted only in the strongSwan container.
+* Installs ESP states and policies in the host network namespace. Linux XFRM
+  encrypts packets; FRR still handles EVPN independently.
+
 Controller flow
 ---------------
 
@@ -68,6 +77,9 @@ The server keeps node state synchronised with background controllers:
 * `VRFNodeConfigController` watches `VRFNodeConfig` and applies node-specific BGP and interface settings.
 * `VRFRoutingPolicyController` watches `VRFRoutingPolicy` and applies routing policy rules.
 * `CNIConfigSelectionController` watches `CNIConfigSelection/default` and applies the selected CNI config on each node.
+* ``IPSecController`` watches ``IPSecPolicy`` and reconciles IKE profiles and
+  CHILD SAs through VICI. Node changes also trigger reconciliation. CNI
+  readiness does not wait for IPsec peers. See :ref:`ipsec`.
 
 The server also has managers:
 
@@ -82,4 +94,6 @@ The `pyroute2-cm` deployment provides cluster bootstrap for config CRDs:
 * watches and reconciles `CNIConfig` resources
 * ensures `CNIConfigSelection/default` exists
 * ensures the default `VRFDomain` exists using values from `server-config`
+* creates the shared ``strongswan-psk`` Secret at startup if IPsec is enabled
+  and the Secret does not already exist
 * keeps default/control-plane bootstrap logic out of the node-local privileged CNI daemon

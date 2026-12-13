@@ -69,5 +69,6 @@ pyroute2-cni is not intended to be:
    architecture
    config
    network-policy
+   ipsec
    rr-lab
    decisions
