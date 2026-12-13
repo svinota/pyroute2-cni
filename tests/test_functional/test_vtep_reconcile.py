@@ -15,7 +15,7 @@ from .utils import (
 
 VTEP_IFNAME = 'l3vx-50200'
 CNI_NAMESPACE = 'pyroute2-cni'
-FRR_CONTAINER = 'pyroute2-frr'
+FRR_CONTAINER = 'frr'
 CNI_LABEL = 'app=pyroute2-cni'
 
 

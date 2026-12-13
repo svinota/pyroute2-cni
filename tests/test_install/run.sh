@@ -50,7 +50,7 @@ echo "ok"
 echo -n "Test evpn vni: "
 FAILED=1
 for i in `seq 1 20`; do {
-    kubectl -n pyroute2-cni exec daemonsets/pyroute2-cni -c pyroute2-frr -- vtysh -c "show evpn vni" 2>/dev/null |\
+    kubectl -n pyroute2-cni exec daemonsets/pyroute2-cni -c frr -- vtysh -c "show evpn vni" 2>/dev/null |\
         grep l3vx-42 >/dev/null 2>&1 && { FAILED=0; break; }
     sleep 1
 } done

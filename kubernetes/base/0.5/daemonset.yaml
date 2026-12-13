@@ -47,7 +47,7 @@ spec:
         effect: NoSchedule
       containers:
 
-      - name: pyroute2-frr
+      - name: frr
         image: ghcr.io/svinota/pyroute2-frr:0.3.6
         securityContext:
           privileged: true
@@ -76,7 +76,7 @@ spec:
         - name: frr-conf
           mountPath: /etc/frr
 
-      - name: pyroute2-cni
+      - name: cni
         image: ghcr.io/svinota/pyroute2-cni:0.3.34
         command:
         - /usr/local/bin/pyroute2-cni
