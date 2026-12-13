@@ -9,6 +9,8 @@ data:
     !
     service integrated-vtysh-config
     !
+    no zebra nexthop kernel enable
+    !
     $vrf_sections
     !
     router bgp 65000
