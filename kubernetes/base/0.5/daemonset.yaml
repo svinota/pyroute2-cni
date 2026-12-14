@@ -117,8 +117,13 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         volumeMounts:
-        - name: host-root
-          mountPath: /host
+        - name: cni-etc
+          mountPath: /host/etc/cni/net.d
+        - name: cni-bin
+          mountPath: /host/opt/cni/bin
+        - name: var-run-netns
+          mountPath: /var/run/netns
+          mountPropagation: HostToContainer
         - name: pyroute2-run
           mountPath: /var/run/pyroute2
         - name: frr-run
@@ -152,9 +157,16 @@ spec:
           readOnly: true
 
       volumes:
-      - name: host-root
+      - name: cni-etc
         hostPath:
-          path: /
+          path: /etc/cni/net.d
+      - name: cni-bin
+        hostPath:
+          path: /opt/cni/bin
+      - name: var-run-netns
+        hostPath:
+          path: /run/netns
+          type: Directory
       - name: pyroute2-run
         hostPath:
           path: /var/run/pyroute2
