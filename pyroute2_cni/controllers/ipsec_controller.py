@@ -5,6 +5,7 @@ import logging
 import socket
 import struct
 from collections.abc import Iterator
+from configparser import ConfigParser
 from contextlib import contextmanager
 from ipaddress import ip_address
 from itertools import count
@@ -17,6 +18,11 @@ from kubernetes import client as k8s_client
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
 from pyroute2_cni.crds.vrf_node_config import parse_vrf_node_config
 from pyroute2_cni.kubernetes import get_custom_objects_api
+from pyroute2_cni.managers.cni_node_status_manager import (
+    CNINodeStatusManager,
+    HeaderLayer,
+    HeaderProtocol,
+)
 
 VICI_SOCKET = '/run/strongswan-vici/charon.vici'
 # VICI connection name = 255 bytes
@@ -70,9 +76,19 @@ class IPSecController(BaseCRDWatchController[str]):
     watch_name = 'ipsec-policy'
     watch_retry_delay = 1.0
 
-    def __init__(self, node_name: str) -> None:
+    def __init__(
+        self, config: ConfigParser, node_status: CNINodeStatusManager
+    ) -> None:
         super().__init__()
-        self.node_name = node_name
+        self.node_name = config['network']['node_name']
+        self.node_status = node_status
+        # TUNNEL, ESP:AES_GCM_16-128 overhead = 37
+        self.node_status.register_header_budget(
+            HeaderLayer.ENCRYPTION, HeaderProtocol.ESP, 37
+        )
+        self.assume_node_ips = config.getboolean(
+            'ipsec', 'assume_node_ips', fallback=False
+        )
         self._applied: dict[str, tuple[str, str, tuple[int, ...]]] = {}
         self._refresh = asyncio.Event()
 
@@ -125,7 +141,7 @@ class IPSecController(BaseCRDWatchController[str]):
         # 3. VRFNodeConfig interface local address pairs
         node_specs: dict[str, dict[str, set[str]]] = {}
 
-        # Fetch addresses from Nodes
+        # Fetch Nodes
         nodes = k8s_client.CoreV1Api().list_node()
         for node in nodes.items:
             if not node.metadata or not node.metadata.name or not node.status:
@@ -136,12 +152,13 @@ class IPSecController(BaseCRDWatchController[str]):
                     'ExternalIP': set(),
                     'VTEP': set(),
                 }
-            for address in node.status.addresses or []:
-                if address.type not in node_specs[node.metadata.name]:
-                    continue
-                node_specs[node.metadata.name][address.type].add(
-                    address.address
-                )
+            if self.assume_node_ips:
+                for address in node.status.addresses or []:
+                    if address.type not in node_specs[node.metadata.name]:
+                        continue
+                    node_specs[node.metadata.name][address.type].add(
+                        address.address
+                    )
 
         # Fetch addresses from VRFNodeConfigs
         api = get_custom_objects_api()

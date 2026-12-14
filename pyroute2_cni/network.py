@@ -187,6 +187,7 @@ class Plugin(PluginProtocol):
                 ipr_main.link, 'dump', ifname=bridge_ifname, timeout=15
             )
             bridge_idx = dump[0].get('index')
+            bridge_mtu = dump[0].get('mtu')
 
             # create & attach veth pair
             veth = await ipr_main.ensure(
@@ -194,8 +195,12 @@ class Plugin(PluginProtocol):
                 present=True,
                 ifname=uplink,
                 kind='veth',
-                mtu=1440,
-                peer={'ifname': 'eth0', 'net_ns_fd': net_ns_fd, 'mtu': 1440},
+                mtu=bridge_mtu,
+                peer={
+                    'ifname': 'eth0',
+                    'net_ns_fd': net_ns_fd,
+                    'mtu': bridge_mtu,
+                },
                 state='up',
                 master=bridge_idx,
             )

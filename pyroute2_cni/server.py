@@ -13,7 +13,6 @@ import time
 import uuid
 from configparser import ConfigParser
 from functools import partial
-from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Coroutine, Optional, TypeVar
 
@@ -43,8 +42,7 @@ from pyroute2_cni.managers.frr_manager import FRRManager
 from pyroute2_cni.managers.interface_traffic_monitor import (
     InterfaceTrafficMonitor,
 )
-from pyroute2_cni.network import CNIError
-from pyroute2_cni.protocols import PluginProtocol
+from pyroute2_cni.network import CNIError, Plugin
 from pyroute2_cni.request import CNIRequest
 
 PLUGIN_NAME = 'pyroute2-cni-plugin'
@@ -60,7 +58,7 @@ class CNIProtocol(asyncio.Protocol):
         on_con_lost: asyncio.Future,
         registry: dict[str, CNIRequest],
         config: ConfigParser,
-        plugin: PluginProtocol,
+        plugin: Plugin,
     ):
         self.on_con_lost = on_con_lost
         self.registry = registry
@@ -165,7 +163,7 @@ class CNIServer:
         self,
         config: ConfigParser,
         registry: dict[str, CNIRequest],
-        plugin: PluginProtocol,
+        plugin: Plugin,
         use_event_loop: Optional[asyncio.AbstractEventLoop] = None,
     ):
         self.event_loop = use_event_loop or asyncio.get_event_loop()
@@ -378,14 +376,6 @@ async def wait_for_watchers_ready(
         await asyncio.gather(ready_wait, return_exceptions=True)
 
 
-def load_plugin(config: ConfigParser, address_pool: AddressPool):
-    for ep in entry_points(group='pyroute2.cni'):
-        if ep.name == 'network':
-            plugin = ep.load()
-            return plugin(config, address_pool)
-    raise RuntimeError('No plugin found for the network plugin')
-
-
 @contextlib.contextmanager
 def temp_asset_path(dir: Path, prefix: str):
     tmp = tempfile.NamedTemporaryFile(dir=dir, prefix=prefix, delete=False)
@@ -472,7 +462,7 @@ async def main(config: ConfigParser) -> None:
         )
 
         address_pool = AddressPool(node_name, config)
-        plugin = load_plugin(config, address_pool)
+        plugin = Plugin(config, address_pool)
         try:
             await plugin.resync()
         except FileNotFoundError as e:
@@ -494,8 +484,9 @@ async def main(config: ConfigParser) -> None:
         if config.getboolean(
             'network', 'ipsec_policy_enabled', fallback=False
         ):
-            ipsec_controller = IPSecController(config['network']['node_name'])
-            on_node_change = ipsec_controller.request_reconcile
+            ipsec_controller = IPSecController(config, node_status)
+            if config.getboolean('ipsec', 'assume_node_ips', fallback=False):
+                on_node_change = ipsec_controller.request_reconcile
             start_task('ipsec', ipsec_controller.run())
         node_controller = NodeController(frr_manager, on_node_change)
         vrfnodeconfig_controller = VRFNodeConfigController(config, frr_manager)

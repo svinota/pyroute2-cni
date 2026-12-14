@@ -2,6 +2,7 @@ import asyncio
 import logging
 from dataclasses import replace
 from datetime import datetime, timezone
+from enum import Enum, auto
 from typing import Any
 
 from kubernetes.client import CustomObjectsApi
@@ -16,15 +17,44 @@ from pyroute2_cni.crds.cni_node_status import (
 )
 
 
+class HeaderLayer(Enum):
+    IP = auto()
+    ENCRYPTION = auto()
+    DATAPLANE = auto()
+
+
+class HeaderProtocol(Enum):
+    IPv4 = auto()
+    IPv6 = auto()
+    ESP = auto()
+    VXLAN = auto()
+
+
 class CNINodeStatusManager:
     def __init__(self, node_name: str, custom_api: CustomObjectsApi) -> None:
         if not node_name:
             raise RuntimeError('node name is not set')
         self.node_name = node_name
         self.custom_api = custom_api
+        self.header_budget: dict[HeaderLayer, dict[HeaderProtocol, int]] = {}
         self._lock = asyncio.Lock()
         self._summary = CNINodeStatusSummary(uplink='', system_vrf='')
         self._conditions: dict[str, CNINodeStatusCondition] = {}
+
+    def register_header_budget(
+        self, layer: HeaderLayer, protocol: HeaderProtocol, size: int
+    ) -> None:
+        if size < 0:
+            raise ValueError('Overhead can not be negative')
+        self.header_budget.setdefault(layer, {})[protocol] = size
+
+    def get_header_budget(self) -> int:
+        return sum(
+            max(protocol.values()) for protocol in self.header_budget.values()
+        )
+
+    def get_mtu(self, mtu: int) -> int:
+        return mtu - self.get_header_budget()
 
     def condition_status(self, condition_type: str) -> str:
         return self._conditions[condition_type].status

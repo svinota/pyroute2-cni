@@ -24,7 +24,11 @@ from pyroute2_cni.crds.vrf_node_config import (
     VRFNodeConfig,
     parse_vrf_node_config,
 )
-from pyroute2_cni.managers.cni_node_status_manager import CNINodeStatusManager
+from pyroute2_cni.managers.cni_node_status_manager import (
+    CNINodeStatusManager,
+    HeaderLayer,
+    HeaderProtocol,
+)
 from pyroute2_cni.managers.firewall_manager import FirewallManager
 from pyroute2_cni.managers.frr_manager import FRRManager
 from pyroute2_cni.managers.gateway_manager import GatewayManager
@@ -44,6 +48,7 @@ class VTEPInfo:
     ifname: str
     local: str
     link: int
+    mtu: int
 
 
 def hash_node_uid(uid: str, salt: int = 0) -> int:
@@ -102,10 +107,20 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         self.address_pool = address_pool
         self.frr_manager = frr_manager
         self.node_status = node_status
+        self.node_status.register_header_budget(
+            HeaderLayer.IP, HeaderProtocol.IPv4, 20
+        )
+        # Inner ethernet: 14
+        # VXLAN header: 8
+        # VXLAN UDP: 8
+        # VXLAN outer IPv4: 20
+        self.node_status.register_header_budget(
+            HeaderLayer.DATAPLANE, HeaderProtocol.VXLAN, 50
+        )
         self.host_link: int = 0
         self.host_src: str = ''
         self.host_ifname: str = ''
-        self.node_name = os.environ.get('NODE_NAME', '')
+        self.node_name = config['network']['node_name']
         if not self.node_name:
             raise RuntimeError('node name is not set')
         nodes = list(k8s_client.CoreV1Api().list_node().items)
@@ -229,11 +244,12 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                     ifname=uplink.get('ifname'),
                     local=vxlan.get(('linkinfo', 'data', 'vxlan_local')),
                     link=vxlan.get(('linkinfo', 'data', 'vxlan_link')),
+                    mtu=uplink.get('mtu'),
                 )
             except NetlinkError as e:
                 if e.code != errno.ENODEV:
                     raise e
-        return 0, VTEPInfo(ifname='', local='', link=0)
+        return 0, VTEPInfo(ifname='', local='', link=0, mtu=0)
 
     async def _fetch_target_vtep_info(
         self, domain: VRFDomain, attachment: VRFAttachment
@@ -278,6 +294,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                         ifname=item.name,
                         local=item.local,
                         link=links[item.name].get('index'),
+                        mtu=links[item.name].get('mtu'),
                     )
             raise LookupError('no matching VTEP interface')
         except ApiException as e:
@@ -293,7 +310,10 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         logging.warning(status)
         logging.info('falling back to netlink defaults')
         return VTEPInfo(
-            ifname=self.host_ifname, local=self.host_src, link=self.host_link
+            ifname=self.host_ifname,
+            local=self.host_src,
+            link=self.host_link,
+            mtu=self.host_mtu,
         )
 
     async def ensure_vni(
@@ -312,6 +332,14 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
             + attachment.vni.to_bytes(3, 'big')
         ).hex(':')
         logging.info(f'ensure attachment: {attachment}')
+        logging.info(
+            'ensure_vni: fetching VTEP info for domain=%s', domain.name
+        )
+        target_vtep_info = await self._fetch_target_vtep_info(
+            domain, attachment
+        )
+        logging.info(f'target vtep info: {target_vtep_info}')
+
         br_idx = 0
         async with AsyncIPRoute() as ipr:
             links = dict(
@@ -332,6 +360,11 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 and links[br_ifname].get('address') != bridge_mac
             ):
                 await ipr.link('set', index=br_idx, address=bridge_mac)
+            await ipr.link(
+                'set',
+                index=br_idx,
+                mtu=self.node_status.get_mtu(target_vtep_info.mtu),
+            )
             prefix = domain.prefix or str(self.config['default']['prefix'])
             prefixlen = domain.prefixlen or int(
                 self.config['default']['prefixlen']
@@ -353,16 +386,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
             # NB: vxlan_link is the output device for VXLAN, not a
             #     master device; the master device will be the bridge
             #
-            logging.info(
-                'ensure_vni: fetching VTEP info for domain=%s', domain.name
-            )
-
             vx_idx = 0
-            target_vtep_info = await self._fetch_target_vtep_info(
-                domain, attachment
-            )
-            logging.info(f'target vtep info: {target_vtep_info}')
-
             vx_idx, existing_vtep_info = await self._fetch_existing_vtep_info(
                 vx_ifname
             )
@@ -552,7 +576,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
             )
             await self.node_status.publish()
 
-    async def _discover_host_if(self) -> tuple[int, str, str]:
+    async def _discover_host_if(self) -> tuple[int, str, str, int]:
         try:
             async with AsyncIPRoute() as ipr:
                 routes = tuple(await ipr.route('get', dst='1.1.1.1'))
@@ -566,6 +590,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                         f'Output interface index={link} is missing'
                     )
                 name = interfaces[0].get('ifname')
+                mtu = interfaces[0].get('mtu')
         except Exception as error:
             unavailable = isinstance(error, LookupError) or getattr(
                 error, 'code', None
@@ -592,7 +617,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         )
         self.node_status.set_summary('uplink', name)
         await self.node_status.publish()
-        return link, name, source
+        return link, name, source, mtu
 
     async def _discover_host_if_with_retry(
         self, attempts: int = 10, delay_seconds: float = 1.0
@@ -600,9 +625,12 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         last_error: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
-                self.host_link, self.host_ifname, self.host_src = (
-                    await self._discover_host_if()
-                )
+                (
+                    self.host_link,
+                    self.host_ifname,
+                    self.host_src,
+                    self.host_mtu,
+                ) = await self._discover_host_if()
                 logging.info(
                     f'Host discovery: {self.host_link}:'
                     f'{self.host_ifname}:{self.host_src}'

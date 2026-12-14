@@ -65,5 +65,8 @@ data:
     network_policy_enabled = true
     ipsec_policy_enabled = true
 
+    [ipsec]
+    assume_node_ips = false
+
     [logging]
     level = info
