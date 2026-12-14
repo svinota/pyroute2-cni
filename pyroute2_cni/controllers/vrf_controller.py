@@ -32,6 +32,7 @@ from pyroute2_cni.managers.cni_node_status_manager import (
 from pyroute2_cni.managers.firewall_manager import FirewallManager
 from pyroute2_cni.managers.frr_manager import FRRManager
 from pyroute2_cni.managers.gateway_manager import GatewayManager
+from pyroute2_cni.managers.port_manager import PortManager
 
 NETWORKD_CONFIG_PATH = '/host/etc/systemd/networkd.conf'
 MAX_NODE_ID = 1 << 16
@@ -106,6 +107,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
         self.gateway_manager = GatewayManager(config)
         self.address_pool = address_pool
         self.frr_manager = frr_manager
+        self.port_manager = PortManager()
         self.node_status = node_status
         self.node_status.register_header_budget(
             HeaderLayer.IP, HeaderProtocol.IPv4, 20
@@ -360,11 +362,9 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 and links[br_ifname].get('address') != bridge_mac
             ):
                 await ipr.link('set', index=br_idx, address=bridge_mac)
-            await ipr.link(
-                'set',
-                index=br_idx,
-                mtu=self.node_status.get_mtu(target_vtep_info.mtu),
-            )
+            mtu = self.node_status.get_mtu(target_vtep_info.mtu)
+            await ipr.link('set', index=br_idx, mtu=mtu)
+            await self.port_manager.propagate_attribute(br_ifname, 'mtu', mtu)
             prefix = domain.prefix or str(self.config['default']['prefix'])
             prefixlen = domain.prefixlen or int(
                 self.config['default']['prefixlen']
