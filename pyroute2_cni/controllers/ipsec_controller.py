@@ -199,7 +199,7 @@ class IPSecController(BaseCRDWatchController[str]):
                     connection_name = ConnectionName().encode(
                         remote_name_base, next(counter)
                     )
-                    logging.info(
+                    logging.debug(
                         'Desired connection=%s local_ts=%s remote_ts=%s',
                         connection_name,
                         local_ts,
