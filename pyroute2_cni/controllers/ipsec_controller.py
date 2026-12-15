@@ -91,6 +91,7 @@ class IPSecController(BaseCRDWatchController[str]):
         )
         self._applied: dict[str, tuple[str, str, tuple[int, ...]]] = {}
         self._refresh = asyncio.Event()
+        self.log = logging.getLogger('IPSecController')
 
     def request_reconcile(self) -> None:
         self._refresh.set()
@@ -167,7 +168,7 @@ class IPSecController(BaseCRDWatchController[str]):
         ).get('items', []):
             vrnc = parse_vrf_node_config(item)
             if vrnc.node_ref.name not in node_specs:
-                logging.warning(
+                self.log.warning(
                     'Skip extra VRFNodeConfig name=%s nodeRef=%s ',
                     vrnc.name,
                     vrnc.node_ref.name,
@@ -178,7 +179,7 @@ class IPSecController(BaseCRDWatchController[str]):
 
         local_spec = node_specs.pop(self.node_name, None)
         if local_spec is None:
-            logging.warning(
+            self.log.warning(
                 'No IPs collected for local IKE endpoint %s', self.node_name
             )
             return None
@@ -199,7 +200,7 @@ class IPSecController(BaseCRDWatchController[str]):
                     connection_name = ConnectionName().encode(
                         remote_name_base, next(counter)
                     )
-                    logging.debug(
+                    self.log.debug(
                         'Desired connection=%s local_ts=%s remote_ts=%s',
                         connection_name,
                         local_ts,
@@ -247,7 +248,7 @@ class IPSecController(BaseCRDWatchController[str]):
                 if name in loaded and self._applied.get(name) == target:
                     continue
                 self._applied.pop(name, None)
-                logging.info(
+                self.log.info(
                     'Load connection name=%s local=%s remote=%s ports=%s',
                     name,
                     local,
@@ -282,7 +283,7 @@ class IPSecController(BaseCRDWatchController[str]):
                 self._applied[name] = target
 
             for name in sorted(loaded - desired.keys()):
-                logging.info('Unload connection name=%s', name)
+                self.log.info('Unload connection name=%s', name)
                 session.unload_conn({'name': name})
                 self._applied.pop(name, None)
 
@@ -329,14 +330,14 @@ class IPSecController(BaseCRDWatchController[str]):
                             'timeout': str(INITIATE_TIMEOUT_MS),
                         }
                     ):
-                        logging.info(
+                        self.log.info(
                             'Terminate SAS name=%s child_name=%s child_id=%s',
                             name,
                             child_name,
                             child_id,
                         )
                 except CommandException as error:
-                    logging.error(
+                    self.log.error(
                         'Terminate SAS failed name=%s child_name=%s error=%s',
                         name,
                         child_name,
@@ -363,7 +364,7 @@ class IPSecController(BaseCRDWatchController[str]):
                     'timeout': str(INITIATE_TIMEOUT_MS),
                 }
             ):
-                logging.info('Initiate SAS name=%s child=%s', name, child)
+                self.log.info('Initiate SAS name=%s child=%s', name, child)
 
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
@@ -385,7 +386,7 @@ class IPSecController(BaseCRDWatchController[str]):
             except Exception as error:
                 failures = min(failures + 1, 4)
                 delay = min(30 * 2 ** (failures - 1), 120) + uniform(0, 5)
-                logging.warning(
+                self.log.warning(
                     'IKE initiate %s/%s failed: %s', name, child, error
                 )
             finally:
@@ -399,7 +400,7 @@ class IPSecController(BaseCRDWatchController[str]):
                 try:
                     missing = await asyncio.to_thread(self._reconcile)
                 except Exception as error:
-                    logging.warning('IPsec reconciliation failed: %s', error)
+                    self.log.warning('IPsec reconciliation failed: %s', error)
                 else:
                     for key in list(retries):
                         name, endpoints, child = key
