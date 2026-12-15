@@ -1,6 +1,29 @@
 Changelog
 =========
 
+0.5.0 (2026-12-15)
+-----------------
+
+Basic in-cluster IPSec MVP.
+
+Added
+~~~~~
+
+- IPSecPolicies: TCP & UDP ESP between endpoints defined in VRFNodeConfig
+- Strongswan sidecar, see the ``strongswan`` container in the daemonset
+
+Fixed
+~~~~~
+
+- Network: fix MTU for bridges and container ports
+- BGP: avoid routes flap when there is another zebra instance
+
+Changed
+~~~~~~~
+
+- Container names in the daemonset changed to ``cni`` and ``frr``
+- CNI container mounts now only specific host dirs, including netns
+
 0.4.1 (2026-12-09)
 ------------------
 
