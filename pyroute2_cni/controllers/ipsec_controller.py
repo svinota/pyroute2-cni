@@ -89,7 +89,9 @@ class IPSecController(BaseCRDWatchController[str]):
         self.assume_node_ips = config.getboolean(
             'ipsec', 'assume_node_ips', fallback=False
         )
-        self._applied: dict[str, tuple[str, str, tuple[int, ...]]] = {}
+        self._applied: dict[
+            str, tuple[str, str, tuple[tuple[int, str], ...]]
+        ] = {}
         self._refresh = asyncio.Event()
         self.log = logging.getLogger('IPSecController')
 
@@ -121,9 +123,8 @@ class IPSecController(BaseCRDWatchController[str]):
         ports = tuple(
             sorted(
                 {
-                    port
+                    (port, policy['spec']['protocol'].lower())
                     for policy in policies['items']
-                    if policy['spec']['protocol'] == 'UDP'
                     for port in policy['spec']['destinationPorts']
                 }
             )
@@ -211,12 +212,15 @@ class IPSecController(BaseCRDWatchController[str]):
         return ret
 
     def _reconcile_connections(
-        self, desired: dict[str, tuple[str, str]], ports: tuple[int, ...]
+        self,
+        desired: dict[str, tuple[str, str]],
+        ports: tuple[tuple[int, str], ...],
     ) -> dict[tuple[str, tuple[str, str]], str | None]:
         auth = {'auth': 'psk', 'id': 'pyroute2-cni'}
+        # Used in SAS listing
         child_names = {
-            f'vxlan-{direction}-{port}'
-            for port in ports
+            f'{protocol}-{direction}-{port}'
+            for port, protocol in ports
             for direction in ('out', 'in')
         }
         expected = {}
@@ -232,15 +236,18 @@ class IPSecController(BaseCRDWatchController[str]):
                 remote_host = f'{remote}/{ip_address(remote).max_prefixlen}'
                 # Each direction matches the sender's UDP destination port.
                 children = {}
-                for port in ports:
-                    vxlan_udp = f'[udp/{port}]'
-                    children[f'vxlan-out-{port}'] = (
-                        f'{local_host}[udp]',
-                        f'{remote_host}{vxlan_udp}',
+                for port, protocol in ports:
+                    if protocol == 'udp' and port in (500, 4500):
+                        self.log.warning('ignore UDP port %s', port)
+                        continue
+                    target_port = f'[{protocol}/{port}]'
+                    children[f'{protocol}-out-{port}'] = (
+                        f'{local_host}[{protocol}]',
+                        f'{remote_host}{target_port}',
                     )
-                    children[f'vxlan-in-{port}'] = (
-                        f'{local_host}{vxlan_udp}',
-                        f'{remote_host}[udp]',
+                    children[f'{protocol}-in-{port}'] = (
+                        f'{local_host}{target_port}',
+                        f'{remote_host}[{protocol}]',
                     )
                 if ConnectionName.compare(self.node_name, name):
                     expected[name] = children

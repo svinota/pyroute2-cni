@@ -24,20 +24,16 @@ spec:
               properties:
                 protocol:
                   type: string
-                  enum: [UDP]
+                  enum: [TCP, UDP]
                 destinationPorts:
                   type: array
                   description: >-
-                    UDP destination ports for traffic between cluster nodes.
-                    Ports 500 and 4500 are reserved for IKE and NAT-T.
+                    Destination ports for traffic between cluster nodes.
+                    UDP ports 500 and 4500 are reserved for IKE and NAT-T,
+                    and are ignored while applying the policy.
                   minItems: 1
                   x-kubernetes-list-type: set
                   items:
                     type: integer
-                    anyOf:
-                      - minimum: 1
-                        maximum: 499
-                      - minimum: 501
-                        maximum: 4499
-                      - minimum: 4501
-                        maximum: 65535
+                    minimum: 1
+                    maximum: 65535
