@@ -1,7 +1,7 @@
 .. _ipsec:
 
-Inter-node IPsec (alpha)
-========================
+Inter-node IPsec
+================
 
 ``IPSecPolicy`` selects traffic for IPsec by protocol and destination port.
 Unlike ``NetworkPolicy``, it does not define which workloads may communicate.
@@ -9,7 +9,7 @@ See :ref:`decision-20261211-01` for the design rationale.
 
 .. warning::
 
-   The alpha does not install an independent fail-closed guard. Matching
+   The project does not install an independent fail-closed guard. Matching
    traffic may leave in plaintext if no applicable ESP policy is installed
    or if that policy is bypassed. CNI readiness does not wait for a
    ``CHILD_SA`` and is not proof of encryption.

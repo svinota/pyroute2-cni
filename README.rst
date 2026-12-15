@@ -276,7 +276,7 @@ destination port. It requires the ``0.5`` CRD bundle and
 
 This example selects UDP destination port 4789 between the selected Node IPs,
 including VXLAN when its VTEPs use those addresses. It does not select
-individual ``VRFDomain`` objects or VNIs. The alpha does not install an
+individual ``VRFDomain`` objects or VNIs. The project does not install an
 independent fail-closed guard, so matching traffic may leave in plaintext
 if no applicable ESP policy is installed or if that policy is bypassed.
 See the `IPsec operator guide <docs/ipsec.rst>`_ for setup and verification.
