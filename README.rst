@@ -27,19 +27,17 @@ Development version:
 
 .. code::
 
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.4/
+    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.5/
     kubectl wait --for=condition=Established crd/ipblocks.ipam.pyroute2.org
-    kubectl wait --for=condition=Established crd/policyreplications.cni.pyroute2.org
     kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/dev/
 
-Stable version (0.4.1):
+Stable version (0.5.0):
 
 .. code::
 
-    kubectl apply -k 'https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.4
+    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.5/
     kubectl wait --for=condition=Established crd/ipblocks.ipam.pyroute2.org
-    kubectl wait --for=condition=Established crd/policyreplications.cni.pyroute2.org
-    kubectl apply -k 'https://github.com/svinota/pyroute2-cni/kubernetes/releases/0.4.1
+    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/0.5.0/
 
 This waits for the CRD to become established before applying the namespace,
 RBAC, ConfigMaps, controller deployments, and DaemonSet.
@@ -288,30 +286,6 @@ routing for the pods. `IPBlock` CRs are created and managed by the CNI, so no
 manual setup is needed. They describe the mapping of pods to IP addresses.
 Every sub-range has a gateway address that is used to announce the sub-range
 to neighbors.
-
-**ConfigMap**
-
-The values in the `[default]` section help define the default `VRFDomain`,
-if needed.
-
-.. code::
-
-    apiVersion: v1
-    kind: ConfigMap
-    metadata:
-      name: server-config
-      namespace: pyroute2-cni
-    data:
-      server.ini: |
-        [default]
-        vrf = 42
-        prefix = 10.244.0.0
-        prefixlen = 16
-        ipblocklen = 26
-        system_vrf_type = l3vni
-
-        [logging]
-        level = info
 
 Monitoring
 ==========
