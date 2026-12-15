@@ -2,6 +2,9 @@ import logging
 from dataclasses import dataclass
 
 from pyroute2 import AsyncIPRoute
+from pyroute2 import config as pyroute2_config
+
+pyroute2_config.netns_path.append('/host/run/netns')
 
 
 @dataclass

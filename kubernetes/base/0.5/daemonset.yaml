@@ -121,8 +121,8 @@ spec:
           mountPath: /host/etc/cni/net.d
         - name: cni-bin
           mountPath: /host/opt/cni/bin
-        - name: var-run-netns
-          mountPath: /var/run/netns
+        - name: host-run
+          mountPath: /host/run
           mountPropagation: HostToContainer
         - name: pyroute2-run
           mountPath: /var/run/pyroute2
@@ -163,9 +163,9 @@ spec:
       - name: cni-bin
         hostPath:
           path: /opt/cni/bin
-      - name: var-run-netns
+      - name: host-run
         hostPath:
-          path: /run/netns
+          path: /run
           type: Directory
       - name: pyroute2-run
         hostPath:

@@ -364,7 +364,14 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 await ipr.link('set', index=br_idx, address=bridge_mac)
             mtu = self.node_status.get_mtu(target_vtep_info.mtu)
             await ipr.link('set', index=br_idx, mtu=mtu)
-            await self.port_manager.propagate_attribute(br_ifname, 'mtu', mtu)
+            try:
+                await self.port_manager.propagate_attribute(
+                    br_ifname, 'mtu', mtu
+                )
+            except KeyError:
+                logging.error(
+                    'could not run port attribute propagation, continue'
+                )
             prefix = domain.prefix or str(self.config['default']['prefix'])
             prefixlen = domain.prefixlen or int(
                 self.config['default']['prefixlen']
