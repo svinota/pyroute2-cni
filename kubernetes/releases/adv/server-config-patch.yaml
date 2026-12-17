@@ -1,0 +1,26 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: server-config
+  namespace: pyroute2-cni
+data:
+  server.ini: |
+    [api]
+    socket_path_api = /var/run/pyroute2/api
+    socket_path_fd = /var/run/pyroute2/fdpass
+
+    [default]
+    prefix = 10.244.0.0
+    prefixlen = 16
+    system_vrf_type = l3vni
+
+    [network]
+    network_policy_enabled = true
+    ipsec_policy_enabled = true
+
+    [ipsec]
+    assume_node_ips = true
+
+    [logging]
+    level = info
