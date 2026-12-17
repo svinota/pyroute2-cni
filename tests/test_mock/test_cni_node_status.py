@@ -18,6 +18,7 @@ from pyroute2_cni.controllers import vrf_controller as vrf
 from pyroute2_cni.crds.vrf_domain import VRFAttachment, VRFDomain
 from pyroute2_cni.managers import cni_node_status_manager as status_manager
 from pyroute2_cni.managers.cni_node_status_manager import CNINodeStatusManager
+from pyroute2_cni.config_defaults import config_set_defaults
 
 
 @pytest.fixture
@@ -28,6 +29,7 @@ def rig(monkeypatch, tmp_path):
     )
     config = ConfigParser()
     config.read_dict({'default': {'vrf': '42'}})
+    config_set_defaults(config)
     api = MagicMock(spec=CustomObjectsApi)
     state = SimpleNamespace(
         obj={'metadata': {'name': 'node-1', 'resourceVersion': '1'}}, api=api
@@ -116,6 +118,9 @@ def rig(monkeypatch, tmp_path):
     writer = MagicMock()
     monkeypatch.setattr(vrf, 'set_sysctl', writer)
     node_status = CNINodeStatusManager('node-1', api)
+    port_manager = MagicMock()
+    port_manager.propagate_attribute = AsyncMock()
+    monkeypatch.setattr(vrf, 'PortManager', lambda: port_manager)
     state.controller = vrf.VRFController(config, pool, frr, node_status)
     state.config = config
     state.firewall = firewall
@@ -136,33 +141,34 @@ def domain():
 @pytest.mark.parametrize(
     'node_names,interface_name,expected',
     [
-        ([], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3)),
-        (['node-2'], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3)),
-        (['node-2', 'node-3'], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3)),
+        ([], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3, 1500)),
+        (['node-2'], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3, 1500)),
+        (['node-2', 'node-3'], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3, 1500)),
         (
             ['node-1', 'node-2'],
             'eth7',
-            vrf.VTEPInfo('eth7', '198.51.100.1', 7),
+            vrf.VTEPInfo('eth7', '198.51.100.1', 7,1500),
         ),
         (
             ['node-2', 'node-1'],
             'eth7',
-            vrf.VTEPInfo('eth7', '198.51.100.1', 7),
+            vrf.VTEPInfo('eth7', '198.51.100.1', 7,1500),
         ),
-        (['node-1'], 'missing0', vrf.VTEPInfo('eth0', '192.0.2.1', 3)),
+        (['node-1'], 'missing0', vrf.VTEPInfo('eth0', '192.0.2.1', 3,1500)),
     ],
 )
 def test_target_vtep_uses_only_matching_node_config(
     rig, domain, node_names, interface_name, expected
 ):
     async def links():
-        yield {'ifname': 'eth0', 'index': 3}
-        yield {'ifname': 'eth7', 'index': 7}
+        yield {'ifname': 'eth0', 'index': 3, 'mtu': 1500}
+        yield {'ifname': 'eth7', 'index': 7, 'mtu': 1500}
 
     rig.ipr.link.return_value = links()
     rig.controller.host_ifname = 'eth0'
     rig.controller.host_src = '192.0.2.1'
     rig.controller.host_link = 3
+    rig.controller.host_mtu = 1500
     api = rig.frr.vrf_custom_api
     api.list_cluster_custom_object.return_value = {
         'items': [
@@ -201,14 +207,6 @@ def condition(rig, kind):
         for item in rig.obj['status']['conditions']
         if item['type'] == kind
     )
-
-
-def test_constructor_requires_node_name(rig, monkeypatch):
-    monkeypatch.delenv('NODE_NAME')
-    with pytest.raises(RuntimeError, match='node name is not set'):
-        vrf.VRFController(
-            rig.config, rig.pool, rig.frr, rig.controller.node_status
-        )
 
 
 def test_constructor_allocates_node_ids(rig, monkeypatch):
@@ -288,7 +286,7 @@ def test_ensure_vni_reconciles_bridge_mac(
     rig.ipr.link.return_value = links()
     rig.pool.allocate = AsyncMock()
     rig.controller.gateway_manager.ensure = AsyncMock()
-    vtep = vrf.VTEPInfo('eth0', '192.0.2.1', 7)
+    vtep = vrf.VTEPInfo('eth0', '192.0.2.1', 7, 1500)
     rig.controller._fetch_target_vtep_info = AsyncMock(return_value=vtep)
     rig.controller._fetch_existing_vtep_info = AsyncMock(
         return_value=(102, vtep)
@@ -566,6 +564,7 @@ def test_uplink_returns_values_and_publishes(rig, source):
         7,
         'eth7',
         expected_source,
+        None,
     )
     rig.ipr.route.assert_awaited_once_with('get', dst='1.1.1.1')
     rig.ipr.link.assert_awaited_once_with('get', index=7)

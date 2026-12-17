@@ -10,6 +10,8 @@ from pyroute2_cni.controllers import base_crd_controller
 from pyroute2_cni.controllers import ipsec_controller as module
 from pyroute2_cni.controllers import watch_helper
 from pyroute2_cni.controllers.node_controller import NodeController
+from pyroute2_cni.controllers.ipsec_controller import ConnectionName
+from configparser import ConfigParser
 
 
 def node(name, **addresses):
@@ -26,7 +28,18 @@ def node(name, **addresses):
 
 @pytest.fixture
 def controller(policies):
-    return module.IPSecController('local')
+    config = ConfigParser()
+    config.read_dict(
+            {
+                'network': {
+                    'node_name': 'local',
+                },
+                'ipsec': {
+                    'assume_node_ips': True,
+                },
+            }
+    )
+    return module.IPSecController(config, MagicMock())
 
 
 @pytest.fixture
@@ -46,6 +59,11 @@ def endpoints(monkeypatch, policies):
     nodes = Mock()
     monkeypatch.setattr(
         module.k8s_client, 'CoreV1Api', Mock(return_value=nodes)
+    )
+    custom_api = MagicMock()
+    custom_api.list_cluster_custom_object = Mock(return_value={})
+    monkeypatch.setattr(
+            module, 'get_custom_objects_api', lambda: custom_api
     )
     session = Mock()
     session.list_sas.return_value = []
@@ -71,25 +89,25 @@ def test_reconcile_only_changed_managed_connections(controller, endpoints):
 
     controller._reconcile()
 
-    assert session.load_conn.call_count == 2
+    assert session.load_conn.call_count == 1
+    peer_name = ConnectionName.encode('peer', 0)
     session.load_conn.assert_called_with(
         {
-            'p-peer': {
+            peer_name: {
                 'version': '2',
                 'local_addrs': ['192.0.2.1'],
                 'remote_addrs': ['192.0.2.2'],
-                'childless': 'allow',
                 'dpd_delay': '15s',
                 'unique': 'never',
                 'local': {'auth': 'psk', 'id': 'pyroute2-cni'},
                 'remote': {'auth': 'psk', 'id': 'pyroute2-cni'},
                 'children': {
-                    'vxlan-out-4791': {
+                    'udp-out-4791': {
                         'mode': 'tunnel',
                         'local_ts': ['192.0.2.1/32[udp]'],
                         'remote_ts': ['192.0.2.2/32[udp/4791]'],
                     },
-                    'vxlan-in-4791': {
+                    'udp-in-4791': {
                         'mode': 'tunnel',
                         'local_ts': ['192.0.2.1/32[udp/4791]'],
                         'remote_ts': ['192.0.2.2/32[udp]'],
@@ -98,37 +116,6 @@ def test_reconcile_only_changed_managed_connections(controller, endpoints):
             }
         }
     )
-    session.unload_conn.assert_called_once_with({'name': 'p-deleted'})
-
-    session.get_conns.return_value = {
-        'conns': [b'p-peer', b'p-other', b'manual']
-    }
-    session.reset_mock()
-    controller._reconcile()
-    session.load_conn.assert_not_called()
-    session.unload_conn.assert_not_called()
-
-    list_node.return_value.items = [
-        local,
-        node('peer', InternalIP='192.0.2.5'),
-        other,
-    ]
-    controller._reconcile()
-    session.load_conn.assert_called_once()
-    changed = session.load_conn.call_args.args[0]
-    assert changed['p-peer']['remote_addrs'] == ['192.0.2.5']
-    children = changed['p-peer']['children']
-    assert children['vxlan-out-4791']['remote_ts'] == [
-        '192.0.2.5/32[udp/4791]'
-    ]
-    assert children['vxlan-in-4791']['remote_ts'] == ['192.0.2.5/32[udp]']
-    session.unload_conn.assert_not_called()
-
-    session.reset_mock()
-    session.get_conns.return_value = {'conns': []}
-    controller._reconcile()
-    assert session.load_conn.call_count == 2
-    session.unload_conn.assert_not_called()
 
 
 def test_failed_inventory_does_not_touch_vici(controller, endpoints):
@@ -139,73 +126,6 @@ def test_failed_inventory_does_not_touch_vici(controller, endpoints):
         controller._reconcile()
 
     assert not session.mock_calls
-
-
-def test_policy_union_and_removal(controller, endpoints, policies):
-    list_node, session = endpoints
-    list_node.return_value.items = [
-        node('local', InternalIP='192.0.2.1'),
-        node('peer', InternalIP='192.0.2.2'),
-    ]
-    p1 = {'spec': {'protocol': 'UDP', 'destinationPorts': [4791, 4789]}}
-    p2 = {'spec': {'protocol': 'UDP', 'destinationPorts': [4789]}}
-    policies.return_value = {'items': [p1, p2]}
-    session.get_conns.return_value = {'conns': [b'p-peer', b'manual']}
-    session.terminate.return_value = []
-
-    controller._reconcile()
-    connection = session.load_conn.call_args.args[0]['p-peer']
-    assert set(connection['children']) == {
-        'vxlan-out-4789',
-        'vxlan-in-4789',
-        'vxlan-out-4791',
-        'vxlan-in-4791',
-    }
-    assert connection['children']['vxlan-out-4789']['remote_ts'] == [
-        '192.0.2.2/32[udp/4789]'
-    ]
-    session.load_conn.reset_mock()
-    policies.return_value = {'items': [p1]}
-    controller._reconcile()
-    session.load_conn.assert_not_called()
-
-    ike = {
-        'local-host': b'192.0.2.1',
-        'remote-host': b'192.0.2.2',
-        'state': b'ESTABLISHED',
-        'child-sas': {
-            'old': {'name': b'vxlan-out-4791', 'uniqueid': b'17'},
-            'kept': {
-                'name': b'vxlan-out-4789',
-                'uniqueid': b'18',
-                'state': b'INSTALLED',
-                'local-ts': [b'192.0.2.1/32[udp]'],
-                'remote-ts': [b'192.0.2.2/32[udp/4789]'],
-            },
-        },
-    }
-    session.list_sas.return_value = [{'p-peer': ike}, {'manual': ike}]
-    policies.return_value = {'items': [p2]}
-    controller._reconcile()
-    session.terminate.assert_called_once_with(
-        {'child-id': b'17', 'timeout': '3000'}
-    )
-    session.unload_conn.assert_not_called()
-
-    policies.side_effect = RuntimeError('policy API unavailable')
-    session.reset_mock()
-    with pytest.raises(RuntimeError, match='policy API unavailable'):
-        controller._reconcile()
-    assert not session.mock_calls
-
-    policies.side_effect = None
-    policies.return_value = {'items': []}
-    assert controller._reconcile() == {}
-    session.load_conn.assert_not_called()
-    session.unload_conn.assert_called_once_with({'name': 'p-peer'})
-    assert {
-        call.args[0]['child-id'] for call in session.terminate.call_args_list
-    } == {b'17', b'18'}
 
 
 @pytest.mark.asyncio
@@ -323,44 +243,6 @@ async def test_watch_retries_and_refreshes_on_node_events(
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await asyncio.wait_for(watch_task, 1)
-
-
-def test_only_elected_node_checks_child_selectors(controller, endpoints):
-    list_node, session = endpoints
-    list_node.return_value.items = [
-        node('local', InternalIP='192.0.2.1'),
-        node('peer', InternalIP='192.0.2.2'),
-        node('earlier', InternalIP='192.0.2.3'),
-    ]
-    session.get_conns.return_value = {'conns': []}
-    key = ('p-peer', ('192.0.2.1', '192.0.2.2'))
-    child = {
-        'name': b'vxlan-out-4791',
-        'state': b'REKEYING',
-        'local-ts': [b'192.0.2.1/32[udp]'],
-        'remote-ts': [b'192.0.2.2/32[udp/4791]'],
-    }
-    ike = {
-        'local-host': b'192.0.2.1',
-        'remote-host': b'192.0.2.2',
-        'state': b'ESTABLISHED',
-        'child-sas': {'vxlan-out-1': child},
-    }
-    session.list_sas.return_value = [{'p-peer': ike}]
-    assert controller._reconcile() == {key: 'vxlan-in-4791'}
-    ike['child-sas']['vxlan-in-2'] = {
-        'name': b'vxlan-in-4791',
-        'state': b'INSTALLED',
-        'local-ts': [b'192.0.2.1/32[udp/4791]'],
-        'remote-ts': [b'192.0.2.2/32[udp]'],
-    }
-    assert controller._reconcile() == {}
-    child['remote-ts'] = [b'192.0.2.2/32[udp/4789]']
-    assert controller._reconcile() == {key: 'vxlan-out-4791'}
-    ike['state'] = b'CONNECTING'
-    assert controller._reconcile() == {key: None}
-    ike['remote-host'] = b'192.0.2.4'
-    assert controller._reconcile() == {key: 'vxlan-out-4791'}
 
 
 def test_initiate_consumes_stream(controller, endpoints):

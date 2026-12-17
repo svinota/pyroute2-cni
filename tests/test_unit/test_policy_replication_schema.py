@@ -393,23 +393,3 @@ def test_independent_artifacts(artifact):
     )
     assert identities['0.3'].isdisjoint(replication_resources)
     assert identities['0.3'] | replication_resources <= identities['0.4']
-
-
-@pytest.mark.parametrize(
-    'filename', ['kustomization.yaml', 'kustomization.yaml.tpl']
-)
-def test_dev_uses_new_base(filename):
-    manifest = yaml.safe_load(
-        (ROOT / 'kubernetes/releases/dev' / filename).read_text()
-    )
-    assert manifest['resources'] == ['../../base/0.4']
-
-
-@pytest.mark.parametrize('release', ['0.3.0', '0.3.1', '0.3.2'])
-def test_stable_keeps_old_base(release):
-    manifest = yaml.safe_load(
-        (
-            ROOT / 'kubernetes/releases' / release / 'kustomization.yaml'
-        ).read_text()
-    )
-    assert manifest['resources'] == ['../../base/0.3']

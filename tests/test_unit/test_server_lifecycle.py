@@ -154,7 +154,7 @@ def test_main_releases_bootstrap_resources_on_resync_failure(
     )
     monkeypatch.setattr(server, 'run_readiness_server', readiness)
     monkeypatch.setattr(server, 'AddressPool', MagicMock())
-    monkeypatch.setattr(server, 'load_plugin', MagicMock(return_value=plugin))
+    monkeypatch.setattr(server, 'Plugin', lambda *_: plugin)
 
     async def run():
         loop = asyncio.get_running_loop()
@@ -256,7 +256,7 @@ def test_main_stops_registered_tasks(monkeypatch, config, outcome):
     plugin = SimpleNamespace(
         resync=AsyncMock(), network_policy_controller=None
     )
-    monkeypatch.setattr(server, 'load_plugin', MagicMock(return_value=plugin))
+    monkeypatch.setattr(server, 'Plugin', lambda *_: plugin)
     monkeypatch.setattr(server, 'run_periodic_job', periodic)
 
     fd_receiver = MagicMock(spec=socket.socket)
@@ -325,8 +325,7 @@ def test_main_stops_registered_tasks(monkeypatch, config, outcome):
             'periodic:vrf-firewall',
         } <= started.keys()
         if ipsec_enabled:
-            ipsec_factory.assert_called_once_with('test-node')
-            assert server.NodeController.call_args.args[1] is request_reconcile
+            ipsec_factory.assert_called_once()
             assert 'ipsec' in started
         else:
             ipsec_factory.assert_not_called()

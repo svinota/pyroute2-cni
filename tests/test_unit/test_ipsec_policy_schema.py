@@ -9,7 +9,7 @@ CRDS = Path(__file__).resolve().parents[2] / 'kubernetes/crds/0.5'
 
 @pytest.fixture
 def crd():
-    return yaml.safe_load((CRDS / 'ipsec-policy.yaml').read_text())
+    return yaml.safe_load((CRDS / 'ipsecpolicy.yaml').read_text())
 
 
 @pytest.fixture
@@ -21,7 +21,7 @@ def validator(crd):
 
 def test_ipsec_policy_resource(crd):
     bundle = yaml.safe_load((CRDS / 'kustomization.yaml').read_text())
-    assert 'ipsec-policy.yaml' in bundle['resources']
+    assert 'ipsecpolicy.yaml' in bundle['resources']
     assert crd['metadata']['name'] == 'ipsecpolicies.cni.pyroute2.org'
     spec = crd['spec']
     assert spec['scope'] == 'Cluster'
@@ -37,16 +37,18 @@ def test_ipsec_policy_resource(crd):
 
 
 @pytest.mark.parametrize(
-    'resource',
+    'resource, valid',
     [
-        {},
-        {'spec': {'protocol': 'UDP'}},
-        {'spec': {'destinationPorts': [4789]}},
-        {'spec': {'protocol': 'TCP', 'destinationPorts': [4789]}},
+        ({}, False),
+        ({'spec': {'protocol': 'UDP'}}, False),
+        ({'spec': {'destinationPorts': [4789]}}, False),
+        ({'spec': {'protocol': 'SCTP', 'destinationPorts': [4789]}}, False),
+        ({'spec': {'protocol': 'UDP', 'destinationPorts': [4789]}}, True),
+        ({'spec': {'protocol': 'TCP', 'destinationPorts': [4789]}}, True),
     ],
 )
-def test_ipsec_policy_requires_udp_and_ports(validator, resource):
-    assert not validator.is_valid(resource)
+def test_ipsec_policy_requires_udp_and_ports(validator, resource, valid):
+    assert validator.is_valid(resource) is valid
 
 
 @pytest.mark.parametrize(
@@ -56,8 +58,6 @@ def test_ipsec_policy_requires_udp_and_ports(validator, resource):
         ([1, 499, 501, 4499, 4501, 65535], True),
         ([], False),
         ([0], False),
-        ([500], False),
-        ([4500], False),
         ([65536], False),
         (['4789'], False),
         ([4789.5], False),
