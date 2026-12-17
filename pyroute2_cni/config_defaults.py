@@ -20,6 +20,7 @@ def config_set_defaults(config: ConfigParser) -> None:
     config.setdefault('readiness', {})
     config.setdefault('logging', {})
     config.setdefault('default', {})
+    config.setdefault('ipsec', {})
     config['api'].setdefault('socket_path_api', '/var/run/pyroute2/api')
     config['api'].setdefault('socket_path_fd', '/var/run/pyroute2/fdpass')
     config['network'].setdefault('node_name', os.environ['NODE_NAME'])
