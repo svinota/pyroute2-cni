@@ -94,6 +94,8 @@ nox:
 
 .PHONY: test
 test:
+	$(call nox,-e test_unit)
+	$(call nox,-e test_mock)
 	$(call nox,-e test_install)
 
 .PHONY: vm
