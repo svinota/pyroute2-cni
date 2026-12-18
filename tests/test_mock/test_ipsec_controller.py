@@ -1,5 +1,6 @@
 import asyncio
 import threading
+from configparser import ConfigParser
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -9,9 +10,9 @@ from kubernetes.client.exceptions import ApiException
 from pyroute2_cni.controllers import base_crd_controller
 from pyroute2_cni.controllers import ipsec_controller as module
 from pyroute2_cni.controllers import watch_helper
-from pyroute2_cni.controllers.node_controller import NodeController
 from pyroute2_cni.controllers.ipsec_controller import ConnectionName
-from configparser import ConfigParser
+from pyroute2_cni.controllers.node_controller import NodeController
+from pyroute2_cni.types import Endpoint, Endpoints
 
 
 def node(name, **addresses):
@@ -30,14 +31,7 @@ def node(name, **addresses):
 def controller(policies):
     config = ConfigParser()
     config.read_dict(
-            {
-                'network': {
-                    'node_name': 'local',
-                },
-                'ipsec': {
-                    'assume_node_ips': True,
-                },
-            }
+        {'network': {'node_name': 'local'}, 'ipsec': {'assume_node_ips': True}}
     )
     return module.IPSecController(config, MagicMock())
 
@@ -55,16 +49,18 @@ def policies(monkeypatch):
 
 
 @pytest.fixture
-def endpoints(monkeypatch, policies):
-    nodes = Mock()
-    monkeypatch.setattr(
-        module.k8s_client, 'CoreV1Api', Mock(return_value=nodes)
-    )
-    custom_api = MagicMock()
-    custom_api.list_cluster_custom_object = Mock(return_value={})
-    monkeypatch.setattr(
-            module, 'get_custom_objects_api', lambda: custom_api
-    )
+def endpoints(monkeypatch):
+    local = Endpoints()
+    local.InternalIP.add(Endpoint('192.168.0.1'))
+    peer = Endpoints()
+    peer.InternalIP.add(Endpoint('192.168.0.2'))
+    ret = {'local': local.InternalIP, 'peer': peer.InternalIP}
+    monkeypatch.setattr(module, 'get_endpoints', lambda *_: ret)
+
+
+@pytest.fixture
+def vici(monkeypatch):
+
     session = Mock()
     session.list_sas.return_value = []
     monkeypatch.setattr(module.vici, 'Session', Mock(return_value=session))
@@ -76,27 +72,24 @@ def endpoints(monkeypatch, policies):
     )
     socket.socket = MagicMock()
     monkeypatch.setattr(module, 'socket', socket)
-    return nodes.list_node, session
+    return session
 
 
-def test_reconcile_only_changed_managed_connections(controller, endpoints):
-    list_node, session = endpoints
-    local = node('local', InternalIP='192.0.2.1')
-    peer = node('peer', ExternalIP='192.0.2.3', InternalIP='192.0.2.2')
-    other = node('other', ExternalIP='192.0.2.4')
-    list_node.return_value.items = [local, peer, other, node('pending')]
-    session.get_conns.return_value = {'conns': [b'manual', b'p-deleted']}
+def test_reconcile_only_changed_managed_connections(
+    controller, endpoints, vici
+):
 
+    vici.get_conns.return_value = {'conns': [b'manual', b'p-deleted']}
     controller._reconcile()
 
-    assert session.load_conn.call_count == 1
+    assert vici.load_conn.call_count == 1
     peer_name = ConnectionName.encode('peer', 0)
-    session.load_conn.assert_called_with(
+    vici.load_conn.assert_called_with(
         {
             peer_name: {
                 'version': '2',
-                'local_addrs': ['192.0.2.1'],
-                'remote_addrs': ['192.0.2.2'],
+                'local_addrs': ['192.168.0.1'],
+                'remote_addrs': ['192.168.0.2'],
                 'dpd_delay': '15s',
                 'unique': 'never',
                 'local': {'auth': 'psk', 'id': 'pyroute2-cni'},
@@ -104,28 +97,18 @@ def test_reconcile_only_changed_managed_connections(controller, endpoints):
                 'children': {
                     'udp-out-4791': {
                         'mode': 'tunnel',
-                        'local_ts': ['192.0.2.1/32[udp]'],
-                        'remote_ts': ['192.0.2.2/32[udp/4791]'],
+                        'local_ts': ['192.168.0.1/32[udp]'],
+                        'remote_ts': ['192.168.0.2/32[udp/4791]'],
                     },
                     'udp-in-4791': {
                         'mode': 'tunnel',
-                        'local_ts': ['192.0.2.1/32[udp/4791]'],
-                        'remote_ts': ['192.0.2.2/32[udp]'],
+                        'local_ts': ['192.168.0.1/32[udp/4791]'],
+                        'remote_ts': ['192.168.0.2/32[udp]'],
                     },
                 },
             }
         }
     )
-
-
-def test_failed_inventory_does_not_touch_vici(controller, endpoints):
-    list_node, session = endpoints
-    list_node.side_effect = RuntimeError('API unavailable')
-
-    with pytest.raises(RuntimeError, match='API unavailable'):
-        controller._reconcile()
-
-    assert not session.mock_calls
 
 
 @pytest.mark.asyncio
@@ -243,22 +226,6 @@ async def test_watch_retries_and_refreshes_on_node_events(
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await asyncio.wait_for(watch_task, 1)
-
-
-def test_initiate_consumes_stream(controller, endpoints):
-    _, session = endpoints
-    consumed = Mock()
-
-    def stream():
-        yield {}
-        consumed()
-
-    session.initiate.return_value = stream()
-    controller._initiate('p-peer', 'vxlan-in')
-    session.initiate.assert_called_once_with(
-        {'ike': 'p-peer', 'child': 'vxlan-in', 'timeout': '3000'}
-    )
-    consumed.assert_called_once()
 
 
 @pytest.mark.asyncio

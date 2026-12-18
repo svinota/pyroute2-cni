@@ -13,12 +13,12 @@ from kubernetes.client import CustomObjectsApi
 from kubernetes.client.exceptions import ApiException
 from pyroute2 import NetlinkError
 
+from pyroute2_cni.config_defaults import config_set_defaults
 from pyroute2_cni.controllers import base_crd_controller
 from pyroute2_cni.controllers import vrf_controller as vrf
 from pyroute2_cni.crds.vrf_domain import VRFAttachment, VRFDomain
 from pyroute2_cni.managers import cni_node_status_manager as status_manager
 from pyroute2_cni.managers.cni_node_status_manager import CNINodeStatusManager
-from pyroute2_cni.config_defaults import config_set_defaults
 
 
 @pytest.fixture
@@ -143,18 +143,22 @@ def domain():
     [
         ([], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3, 1500)),
         (['node-2'], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3, 1500)),
-        (['node-2', 'node-3'], 'eth7', vrf.VTEPInfo('eth0', '192.0.2.1', 3, 1500)),
+        (
+            ['node-2', 'node-3'],
+            'eth7',
+            vrf.VTEPInfo('eth0', '192.0.2.1', 3, 1500),
+        ),
         (
             ['node-1', 'node-2'],
             'eth7',
-            vrf.VTEPInfo('eth7', '198.51.100.1', 7,1500),
+            vrf.VTEPInfo('eth7', '198.51.100.1', 7, 1500),
         ),
         (
             ['node-2', 'node-1'],
             'eth7',
-            vrf.VTEPInfo('eth7', '198.51.100.1', 7,1500),
+            vrf.VTEPInfo('eth7', '198.51.100.1', 7, 1500),
         ),
-        (['node-1'], 'missing0', vrf.VTEPInfo('eth0', '192.0.2.1', 3,1500)),
+        (['node-1'], 'missing0', vrf.VTEPInfo('eth0', '192.0.2.1', 3, 1500)),
     ],
 )
 def test_target_vtep_uses_only_matching_node_config(

@@ -14,10 +14,8 @@ from random import uniform
 import vici  # type: ignore[import-untyped]
 from vici.exception import CommandException  # type: ignore[import-untyped]
 
-from kubernetes import client as k8s_client
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
-from pyroute2_cni.crds.vrf_node_config import parse_vrf_node_config
-from pyroute2_cni.kubernetes import get_custom_objects_api
+from pyroute2_cni.endpoints import get_endpoints
 from pyroute2_cni.managers.cni_node_status_manager import (
     CNINodeStatusManager,
     HeaderLayer,
@@ -136,47 +134,8 @@ class IPSecController(BaseCRDWatchController[str]):
 
     def _node_endpoints(self) -> dict[str, tuple[str, str]] | None:
         #
-        # Here we return endpoint pairs.
         #
-        # 1. InternalIP for the Node | other nodes
-        # 2. ExternalIP for the Node | other nodes
-        # 3. VRFNodeConfig interface local address pairs
-        node_specs: dict[str, dict[str, set[str]]] = {}
-
-        # Fetch Nodes
-        nodes = k8s_client.CoreV1Api().list_node()
-        for node in nodes.items:
-            if not node.metadata or not node.metadata.name or not node.status:
-                continue
-            if node.metadata.name not in node_specs:
-                node_specs[node.metadata.name] = {
-                    'InternalIP': set(),
-                    'ExternalIP': set(),
-                    'VTEP': set(),
-                }
-            if self.assume_node_ips:
-                for address in node.status.addresses or []:
-                    if address.type not in node_specs[node.metadata.name]:
-                        continue
-                    node_specs[node.metadata.name][address.type].add(
-                        address.address
-                    )
-
-        # Fetch addresses from VRFNodeConfigs
-        api = get_custom_objects_api()
-        for item in api.list_cluster_custom_object(
-            'cni.pyroute2.org', 'v1alpha1', 'vrfnodeconfigs'
-        ).get('items', []):
-            vrnc = parse_vrf_node_config(item)
-            if vrnc.node_ref.name not in node_specs:
-                self.log.warning(
-                    'Skip extra VRFNodeConfig name=%s nodeRef=%s ',
-                    vrnc.name,
-                    vrnc.node_ref.name,
-                )
-                continue
-            for interface in vrnc.interfaces:
-                node_specs[vrnc.node_ref.name]['VTEP'].add(interface.local)
+        node_specs = get_endpoints(self.log)
 
         local_spec = node_specs.pop(self.node_name, None)
         if local_spec is None:
@@ -194,20 +153,21 @@ class IPSecController(BaseCRDWatchController[str]):
                     remote_name_base[: VICI_MAX_CONNECTION_BASE_LEN - 3]
                     + '...'
                 )
-            for kind in sorted(local_spec.keys()):
-                for local_ts, remote_ts in zip(
-                    sorted(local_spec[kind]), sorted(remote_spec[kind])
-                ):
-                    connection_name = ConnectionName().encode(
-                        remote_name_base, next(counter)
-                    )
-                    self.log.debug(
-                        'Desired connection=%s local_ts=%s remote_ts=%s',
-                        connection_name,
-                        local_ts,
-                        remote_ts,
-                    )
-                    ret[connection_name] = (local_ts, remote_ts)
+
+            for local_ts, remote_ts in zip(
+                sorted([x.address.compressed for x in local_spec]),
+                sorted([x.address.compressed for x in remote_spec]),
+            ):
+                connection_name = ConnectionName().encode(
+                    remote_name_base, next(counter)
+                )
+                self.log.debug(
+                    'Desired connection=%s local_ts=%s remote_ts=%s',
+                    connection_name,
+                    local_ts,
+                    remote_ts,
+                )
+                ret[connection_name] = (local_ts, remote_ts)
 
         return ret
 

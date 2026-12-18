@@ -1,5 +1,4 @@
 pydantic==2.10.6
 kubernetes==35.0.0
 vici==6.0.3
-ipaddress
 git+https://github.com/svinota/pyroute2.git@master
