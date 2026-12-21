@@ -14,7 +14,7 @@ import uuid
 from configparser import ConfigParser
 from functools import partial
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Coroutine, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Coroutine, Optional
 
 from pydantic import ValidationError
 
@@ -29,6 +29,12 @@ from pyroute2_cni.controllers.cniconfigselection_controller import (
     CNIConfigSelectionController,
 )
 from pyroute2_cni.controllers.ipsec_controller import IPSecController
+from pyroute2_cni.controllers.lifecycle import (
+    raise_if_task_stopped,
+    start_watchers,
+    wait_for_watchers_ready,
+    watch_runner,
+)
 from pyroute2_cni.controllers.namespace_controller import NamespaceController
 from pyroute2_cni.controllers.node_controller import NodeController
 from pyroute2_cni.controllers.vrf_controller import VRFController
@@ -46,7 +52,6 @@ from pyroute2_cni.network import CNIError, Plugin
 from pyroute2_cni.request import CNIRequest
 
 PLUGIN_NAME = 'pyroute2-cni-plugin'
-T = TypeVar('T')
 
 
 class CNIProtocol(asyncio.Protocol):
@@ -328,54 +333,6 @@ def handle_signal(task: asyncio.Task[None], signal_num: int) -> None:
     task.cancel()
 
 
-def watch_runner(
-    watch: Callable[
-        [asyncio.Queue[tuple[str, T] | None], asyncio.Event],
-        Coroutine[Any, Any, None],
-    ]
-) -> Callable[[asyncio.Event], Coroutine[Any, Any, None]]:
-    async def run(ready: asyncio.Event) -> None:
-        queue: asyncio.Queue[tuple[str, T] | None] = asyncio.Queue()
-        await watch(queue, ready)
-
-    return run
-
-
-def raise_if_task_stopped(tasks: dict[str, asyncio.Task[None]]) -> None:
-    for name, task in tasks.items():
-        if not task.done():
-            continue
-        if task.cancelled():
-            raise RuntimeError(
-                f'background task {name} cancelled unexpectedly'
-            )
-        task.result()
-        raise RuntimeError(f'background task {name} stopped unexpectedly')
-
-
-async def wait_for_watchers_ready(
-    ready: dict[str, asyncio.Event], tasks: dict[str, asyncio.Task[None]]
-) -> None:
-    ready_wait = asyncio.gather(*(event.wait() for event in ready.values()))
-    try:
-        waitables: list[asyncio.Future[Any]] = [ready_wait, *tasks.values()]
-        while True:
-            done, _ = await asyncio.wait(
-                waitables, timeout=1, return_when=asyncio.FIRST_COMPLETED
-            )
-            raise_if_task_stopped(tasks)
-            if ready_wait in done:
-                await ready_wait
-                return
-            pending = [
-                name for name, event in ready.items() if not event.is_set()
-            ]
-            logging.info('waiting for controller readiness: %s', pending)
-    finally:
-        ready_wait.cancel()
-        await asyncio.gather(ready_wait, return_exceptions=True)
-
-
 @contextlib.contextmanager
 def temp_asset_path(dir: Path, prefix: str):
     tmp = tempfile.NamedTemporaryFile(dir=dir, prefix=prefix, delete=False)
@@ -424,7 +381,6 @@ async def main(config: ConfigParser) -> None:
     registry: dict[str, CNIRequest] = {}
     ready = asyncio.Event()
     tasks: dict[str, asyncio.Task[None]] = {}
-    watch_ready: dict[str, asyncio.Event] = {}
     servers: list[asyncio.AbstractServer] = []
     registered_signals: list[signal.Signals] = []
     fd_receiver: socket.socket | None = None
@@ -505,10 +461,8 @@ async def main(config: ConfigParser) -> None:
                 cniconfigselection_controller.watch
             ),
         }
-        for name, watch in watchers.items():
-            event = asyncio.Event()
-            watch_ready[name] = event
-            start_task(f'watch:{name}', watch(event))
+        watch_ready, watch_tasks = start_watchers(watchers)
+        tasks.update(watch_tasks)
 
         periodic_jobs = (
             (
