@@ -4,6 +4,7 @@ kind: Kustomization
 resources:
   - crd.yaml
   - ipsecpolicy.yaml
+  - cninodestatus.yaml
 
 labels:
   - pairs:
