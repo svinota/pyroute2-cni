@@ -157,31 +157,51 @@ class FRRManager:
             vrf_router_sections='\n!\n'.join(vrf_router_sections),
         )
 
-    async def send_reload_command(self):
-        read_timeout = 30
-        for attempt in range(30):
-            reader, writer = await asyncio.open_unix_connection(
-                self.reload_sock
-            )
-            try:
-                writer.write(b'reload\n')
-                await writer.drain()
-                response = await asyncio.wait_for(
-                    reader.read(), timeout=read_timeout
-                )
+    async def _send_command(
+        self, command: bytes, read_timeout: float
+    ) -> bytes:
+        reader, writer = await asyncio.open_unix_connection(self.reload_sock)
+        try:
+            writer.write(command)
+            await writer.drain()
+            return (
+                await asyncio.wait_for(reader.read(), read_timeout)
+            ).strip()
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
-                if response.strip() == b'OK':
-                    return
-                if response.strip() != b'':
-                    raise RuntimeError(f'FRR reload failed: {response!r}')
-            finally:
-                writer.close()
-                await writer.wait_closed()
+    async def send_reload_command(self):
+        for attempt in range(30):
+            response = await self._send_command(b'reload\n', read_timeout=30)
+            if response == b'OK':
+                return
+            if response:
+                raise RuntimeError(f'FRR reload failed: {response!r}')
 
             if attempt < 30:
                 await asyncio.sleep(1)
 
         raise RuntimeError(f'FRR reload failed: {response!r}')
+
+    async def get_version(self) -> str:
+        try:
+            async with asyncio.timeout(15):
+                while True:
+                    try:
+                        async with self._reload_lock:
+                            response = await self._send_command(
+                                b'version\n', read_timeout=4
+                            )
+                        if response == b'ERR unknown command':
+                            return ''
+                        if response.startswith(b'OK '):
+                            return response[3:].decode('ascii')
+                    except (OSError, UnicodeDecodeError):
+                        pass
+                    await asyncio.sleep(1)
+        except TimeoutError:
+            return ''
 
     async def reload(
         self,

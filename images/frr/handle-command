@@ -13,6 +13,15 @@ case "$cmd" in
     /usr/lib/frr/watchfrr.sh restart bgpd
     printf "OK\n"
     ;;
+  version)
+    if output=$(timeout 3 vtysh -d zebra -c 'show version') &&
+        version=$(awk '$1 == "FRRouting" {print $2; exit}' <<< "$output") &&
+        [[ -n "$version" ]]; then
+      printf 'OK %s\n' "$version"
+    else
+      printf 'ERR version unavailable\n'
+    fi
+    ;;
   *)
     printf "ERR unknown command\n"
     ;;

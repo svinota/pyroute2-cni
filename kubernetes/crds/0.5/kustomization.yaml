@@ -5,6 +5,7 @@ resources:
   - crd.yaml
   - ipsecpolicy.yaml
   - cninodestatus.yaml
+  - cninodeversion.yaml
 
 labels:
   - pairs:

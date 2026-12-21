@@ -20,7 +20,7 @@ def watch_runner(
 
 
 def start_watchers(
-    watchers: dict[str, Watcher],
+    watchers: dict[str, Watcher]
 ) -> tuple[dict[str, asyncio.Event], dict[str, asyncio.Task[None]]]:
     ready = {name: asyncio.Event() for name in watchers}
     tasks = {

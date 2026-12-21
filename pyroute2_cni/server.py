@@ -44,6 +44,9 @@ from pyroute2_cni.controllers.vrf_routing_policy_controller import (
 from pyroute2_cni.controllers.vrnc_controller import VRFNodeConfigController
 from pyroute2_cni.kubernetes import get_custom_objects_api
 from pyroute2_cni.managers.cni_node_status_manager import CNINodeStatusManager
+from pyroute2_cni.managers.cni_node_version_manager import (
+    CNINodeVersionManager,
+)
 from pyroute2_cni.managers.frr_manager import FRRManager
 from pyroute2_cni.managers.interface_traffic_monitor import (
     InterfaceTrafficMonitor,
@@ -381,6 +384,7 @@ async def main(config: ConfigParser) -> None:
     registry: dict[str, CNIRequest] = {}
     ready = asyncio.Event()
     tasks: dict[str, asyncio.Task[None]] = {}
+    version_task: asyncio.Task[None] | None = None
     servers: list[asyncio.AbstractServer] = []
     registered_signals: list[signal.Signals] = []
     fd_receiver: socket.socket | None = None
@@ -428,7 +432,21 @@ async def main(config: ConfigParser) -> None:
         frr_manager = FRRManager(
             '/pyroute2-cni/templates/frr.conf.tpl', config
         )
-        node_status = CNINodeStatusManager(node_name, get_custom_objects_api())
+        custom_api = get_custom_objects_api()
+        node_status = CNINodeStatusManager(node_name, custom_api)
+        pod_name = os.environ.get('POD_NAME')
+        pod_namespace = os.environ.get('POD_NAMESPACE')
+        if pod_name and pod_namespace:
+            node_version = CNINodeVersionManager(node_name, custom_api)
+            version_task = asyncio.create_task(
+                node_version.publish_from_pod(
+                    pod_name,
+                    pod_namespace,
+                    frr_manager.get_version,
+                    IPSecController.get_version,
+                ),
+                name='publish:node-version',
+            )
         vrf_controller = VRFController(
             config, address_pool, frr_manager, node_status
         )
@@ -546,9 +564,12 @@ async def main(config: ConfigParser) -> None:
         if fd_receiver is not None:
             loop.remove_reader(fd_receiver.fileno())
             fd_receiver.close()
-        for task in tasks.values():
+        shutdown_tasks = list(tasks.values())
+        if version_task is not None:
+            shutdown_tasks.append(version_task)
+        for task in shutdown_tasks:
             task.cancel()
-        await asyncio.gather(*tasks.values(), return_exceptions=True)
+        await asyncio.gather(*shutdown_tasks, return_exceptions=True)
         await asyncio.gather(
             *(server.wait_closed() for server in servers),
             return_exceptions=True,

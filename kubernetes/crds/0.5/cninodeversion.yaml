@@ -1,0 +1,103 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: cninodeversions.cni.pyroute2.org
+spec:
+  group: cni.pyroute2.org
+  scope: Cluster
+  names:
+    plural: cninodeversions
+    singular: cninodeversion
+    kind: CNINodeVersion
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: CNIImage
+          type: string
+          jsonPath: .status.summary.cniImage
+        - name: FRRImage
+          type: string
+          jsonPath: .status.summary.frrImage
+        - name: StrongSwanImage
+          type: string
+          jsonPath: .status.summary.strongswanImage
+        - name: FRRVersion
+          type: string
+          jsonPath: .status.summary.frrVersion
+        - name: StrongSwanVersion
+          type: string
+          jsonPath: .status.summary.strongswanVersion
+        - name: Pyroute2Version
+          type: string
+          jsonPath: .status.summary.pyroute2Version
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: "Image and software versions reported by the CNI pod on node metadata.name"
+          properties:
+            status:
+              type: object
+              properties:
+                summary:
+                  type: object
+                  properties:
+                    cniImage:
+                      type: string
+                      maxLength: 256
+                      pattern: '^([A-Za-z0-9_][A-Za-z0-9_.:+=-]*)?$'
+                    frrImage:
+                      type: string
+                      maxLength: 256
+                      pattern: '^([A-Za-z0-9_][A-Za-z0-9_.:+=-]*)?$'
+                    strongswanImage:
+                      type: string
+                      maxLength: 256
+                      pattern: '^([A-Za-z0-9_][A-Za-z0-9_.:+=-]*)?$'
+                    frrVersion:
+                      type: string
+                    strongswanVersion:
+                      type: string
+                    pyroute2Version:
+                      type: string
+                conditions:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys:
+                    - type
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - status
+                      - reason
+                      - message
+                      - lastTransitionTime
+                    properties:
+                      type:
+                        type: string
+                        enum:
+                          - "CNIImage"
+                          - "FRRImage"
+                          - "StrongSwanImage"
+                      status:
+                        type: string
+                        enum:
+                          - "True"
+                          - "False"
+                          - "Unknown"
+                      reason:
+                        type: string
+                        minLength: 1
+                        maxLength: 1024
+                        pattern: '^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$'
+                      message:
+                        type: string
+                        maxLength: 32768
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+      subresources:
+        status: {}

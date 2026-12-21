@@ -6,9 +6,9 @@ resources:
 
 images:
   - name: ghcr.io/svinota/pyroute2-cni
-    newTag: 0.3.71
+    newTag: 0.3.73
   - name: ghcr.io/svinota/pyroute2-frr
-    newTag: 0.3.11
+    newTag: 0.3.13
   - name: ghcr.io/svinota/pyroute2-strongswan
     newTag: 0.3.12
 

@@ -12,7 +12,11 @@ from itertools import count
 from random import uniform
 
 import vici  # type: ignore[import-untyped]
-from vici.exception import CommandException  # type: ignore[import-untyped]
+from vici.exception import (  # type: ignore[import-untyped]
+    CommandException,
+    DeserializationException,
+    SessionException,
+)
 
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
 from pyroute2_cni.endpoints import get_endpoints
@@ -113,6 +117,32 @@ class IPSecController(BaseCRDWatchController[str]):
             )
             sock.connect(VICI_SOCKET)
             yield vici.Session(sock)
+
+    @classmethod
+    async def get_version(cls) -> str:
+        def query() -> str:
+            with cls._session() as session:
+                return session.version().get('version', b'').decode('ascii')
+
+        try:
+            async with asyncio.timeout(15):
+                while True:
+                    try:
+                        version = await asyncio.to_thread(query)
+                        if version:
+                            return version
+                    except (
+                        OSError,
+                        EOFError,
+                        UnicodeDecodeError,
+                        CommandException,
+                        DeserializationException,
+                        SessionException,
+                    ):
+                        pass
+                    await asyncio.sleep(1)
+        except TimeoutError:
+            return ''
 
     def _reconcile(self) -> dict[tuple[str, tuple[str, str]], str | None]:
         policies = self.custom_api.list_cluster_custom_object(
