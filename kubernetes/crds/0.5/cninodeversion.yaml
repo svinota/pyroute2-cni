@@ -33,6 +33,10 @@ spec:
         - name: Pyroute2Version
           type: string
           jsonPath: .status.summary.pyroute2Version
+        - name: CNIGitDescribe
+          type: string
+          jsonPath: .status.summary.cniGitDescribe
+          priority: 1
       schema:
         openAPIV3Schema:
           type: object
@@ -61,6 +65,8 @@ spec:
                     strongswanVersion:
                       type: string
                     pyroute2Version:
+                      type: string
+                    cniGitDescribe:
                       type: string
                 conditions:
                   type: array

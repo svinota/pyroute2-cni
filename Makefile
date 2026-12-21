@@ -73,10 +73,14 @@ cni-image-version:
 	echo `cat images/cni/VERSION | awk -F . '{print($$1"."$$2"."$$3 + 1)}'` >images/cni/VERSION
 
 .PHONY: cni-image-build
+# Capture the source state before cni-image-version changes the tracked tag.
+cni-image-build: private CNI_GIT_DESCRIBE := $(shell git describe --tags --always --dirty 2>/dev/null)
 cni-image-build: cni-image-version
 	make -C pyroute2_plugin
 	$(call nox,-e build)
-	podman build -t ghcr.io/svinota/pyroute2-cni:`cat images/cni/VERSION` .
+	podman build \
+		--build-arg 'CNI_GIT_DESCRIBE=$(subst ','"'"',$(CNI_GIT_DESCRIBE))' \
+		-t ghcr.io/svinota/pyroute2-cni:`cat images/cni/VERSION` .
 	podman push ghcr.io/svinota/pyroute2-cni:`cat images/cni/VERSION`
 
 .PHONY: render-kustomization

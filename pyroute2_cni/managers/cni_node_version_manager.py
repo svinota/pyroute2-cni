@@ -3,6 +3,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import Any
 
 from kubernetes.client import CoreV1Api, CustomObjectsApi
@@ -38,6 +39,14 @@ class CNINodeVersionManager:
             pyroute2_version = version('pyroute2')
         except PackageNotFoundError:
             pyroute2_version = ''
+        try:
+            cni_git_describe = (
+                Path('/pyroute2-cni/build-git-describe')
+                .read_text(encoding='utf-8', errors='replace')
+                .strip()
+            )
+        except OSError:
+            cni_git_describe = ''
 
         while True:
             try:
@@ -48,6 +57,7 @@ class CNINodeVersionManager:
                     frr_version,
                     strongswan_version,
                     pyroute2_version,
+                    cni_git_describe,
                 )
             except Exception:
                 logging.exception(
@@ -64,6 +74,7 @@ class CNINodeVersionManager:
         frr_version: str,
         strongswan_version: str,
         pyroute2_version: str,
+        cni_git_describe: str,
     ) -> None:
         api: Any = self.custom_api
         core_api: Any = CoreV1Api(api.api_client)
@@ -140,6 +151,7 @@ class CNINodeVersionManager:
                 frr_version=frr_version,
                 strongswan_version=strongswan_version,
                 pyroute2_version=pyroute2_version,
+                cni_git_describe=cni_git_describe,
             ),
             conditions=conditions,
         )

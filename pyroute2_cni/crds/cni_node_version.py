@@ -20,6 +20,7 @@ class CNINodeVersionSummary:
     frr_version: str
     strongswan_version: str
     pyroute2_version: str
+    cni_git_describe: str = ''
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ def _render_status(status: CNINodeVersionStatus) -> dict[str, Any]:
             'frrVersion': status.summary.frr_version,
             'strongswanVersion': status.summary.strongswan_version,
             'pyroute2Version': status.summary.pyroute2_version,
+            'cniGitDescribe': status.summary.cni_git_describe,
         }
     }
     if status.conditions:
@@ -83,6 +85,7 @@ def parse_cni_node_version(item: dict[str, Any]) -> CNINodeVersion:
                 frr_version=str(summary.get('frrVersion') or ''),
                 strongswan_version=str(summary.get('strongswanVersion') or ''),
                 pyroute2_version=str(summary.get('pyroute2Version') or ''),
+                cni_git_describe=str(summary.get('cniGitDescribe') or ''),
             ),
             conditions=[
                 CNINodeVersionCondition(
