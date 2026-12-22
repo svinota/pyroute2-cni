@@ -41,10 +41,10 @@ integers from 1 to 65535. UDP ports 500 and 4500 are ignored while applying
 the policy, because used for IKE. The controller combines the ports from all
 policies. Removing one policy does not remove a port selected by another.
 
-When ``[ipsec] assume_node_ips`` flag is disabled in the ``server-config``,
-which is the default, the IPSec controller only uses addresses from
-``VRFNodeConfig`` objects. Otherwise the controller builds pairs of
-``InternalIP`` and ``ExternalIP`` addresses from ``Node`` objects.
+The controller chooses the first address source available on every node:
+VTEP addresses from ``VRFNodeConfig``, then ``InternalIP``, then ``ExternalIP``.
+It reconciles when a node is added or removed or its ``InternalIP`` or
+``ExternalIP`` addresses change, and continues to reconcile periodically.
 
 The controller loads profiles through VICI and automatically initiates missing
 CHILD SAs from the node whose name sorts first in each pair. Manual peer
@@ -70,7 +70,8 @@ that the control channel is up.
 Generate pod traffic across two nodes. Compare ESP counters before and after
 and capture on the receiving underlay, not on the VXLAN interface. For
 example, on the host with ``IFACE`` set to the underlay interface and
-``PEER_IP`` set to the sending Node IP:
+``PEER_IP`` set to the sender's outer source IP as seen on the receiving
+underlay interface:
 
 .. code-block:: sh
 

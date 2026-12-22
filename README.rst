@@ -272,7 +272,7 @@ destination port. It requires the ``0.5`` CRD bundle and
       protocol: UDP
       destinationPorts: [4789]
 
-This example selects UDP destination port 4789 between the selected Node IPs,
+This example selects UDP destination port 4789 between the selected endpoints,
 including VXLAN when its VTEPs use those addresses. It does not select
 individual ``VRFDomain`` objects or VNIs. The project does not install an
 independent fail-closed guard, so matching traffic may leave in plaintext

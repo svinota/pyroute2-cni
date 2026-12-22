@@ -94,6 +94,6 @@ The `pyroute2-cm` deployment provides cluster bootstrap for config CRDs:
 * watches and reconciles `CNIConfig` resources
 * ensures `CNIConfigSelection/default` exists
 * ensures the default `VRFDomain` exists using values from `server-config`
-* creates the shared ``strongswan-psk`` Secret at startup if IPsec is enabled
-  and the Secret does not already exist
+* creates the shared ``strongswan-psk`` Secret at startup if it does not
+  already exist, even when IPsec policy enforcement is disabled
 * keeps default/control-plane bootstrap logic out of the node-local privileged CNI daemon
