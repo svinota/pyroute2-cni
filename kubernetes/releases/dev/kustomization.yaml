@@ -3,10 +3,11 @@ kind: Kustomization
 
 resources:
   - ../../base/0.5
+  - ipam-admission.yaml
 
 images:
   - name: ghcr.io/svinota/pyroute2-cni
-    newTag: 0.3.73
+    newTag: 0.3.74
   - name: ghcr.io/svinota/pyroute2-frr
     newTag: 0.3.13
   - name: ghcr.io/svinota/pyroute2-strongswan

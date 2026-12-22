@@ -1,0 +1,37 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pyroute2-protect-ipblocks
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["ipam.pyroute2.org"]
+        apiVersions: ["v1alpha1"]
+        operations: ["DELETE"]
+        resources: ["ipblocks"]
+        scope: Cluster
+      - apiGroups: ["apiextensions.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["customresourcedefinitions"]
+        scope: Cluster
+  validations:
+    - expression: >-
+        request.resource.group != 'ipam.pyroute2.org' ||
+        request.userInfo.username ==
+        'system:serviceaccount:pyroute2-cni:pyroute2-cni-sa'
+      message: "IPBlock deletion is reserved for the pyroute2 CNI controller."
+    # Collection deletion has no request.name; check each existing CRD instead.
+    - expression: >-
+        request.resource.group != 'apiextensions.k8s.io' ||
+        oldObject.metadata.name != 'ipblocks.ipam.pyroute2.org'
+      message: "Remove the pyroute2-protect-ipblocks binding before intentionally deleting the IPBlock CRD."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pyroute2-protect-ipblocks
+spec:
+  policyName: pyroute2-protect-ipblocks
+  validationActions: ["Deny"]

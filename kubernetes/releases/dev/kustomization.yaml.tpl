@@ -3,6 +3,7 @@ kind: Kustomization
 
 resources:
   - ../../base/0.5
+  - ipam-admission.yaml
 
 images:
   - name: ghcr.io/svinota/pyroute2-cni
