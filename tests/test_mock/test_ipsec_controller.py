@@ -30,9 +30,7 @@ def node(name, **addresses):
 @pytest.fixture
 def controller(policies):
     config = ConfigParser()
-    config.read_dict(
-        {'network': {'node_name': 'local'}, 'ipsec': {'assume_node_ips': True}}
-    )
+    config.read_dict({'network': {'node_name': 'local'}})
     return module.IPSecController(config, MagicMock())
 
 
@@ -217,8 +215,16 @@ async def test_watch_retries_and_refreshes_on_node_events(
         await asyncio.wait_for(attempts.get(), 1)  # Startup resync.
         await asyncio.wait_for(attempts.get(), 1)  # Recovery without an event.
         monkeypatch.setattr(module, 'IPSEC_RESYNC_SECONDS', 60)
-        for event in ('ADDED', 'MODIFIED', 'DELETED'):
-            events.put_nowait((event, 'peer'))
+        for event, address in (
+            ('ADDED', '192.0.2.1'),
+            ('MODIFIED', '192.0.2.2'),
+            ('DELETED', '192.0.2.2'),
+        ):
+            item = watcher._handle_watch_event(
+                {'type': event, 'object': node('peer', InternalIP=address)}
+            )
+            assert item is not None
+            events.put_nowait(item)
             await asyncio.wait_for(attempts.get(), 1)
         assert frr.reload.await_count == 3
     finally:

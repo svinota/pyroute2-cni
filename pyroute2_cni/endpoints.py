@@ -6,7 +6,7 @@ from pyroute2_cni.kubernetes import get_custom_objects_api
 from pyroute2_cni.types import Endpoint, Endpoints, SupportedEndpointTypes
 
 
-def get_endpoints(logger: Logger) -> dict[str, set[Endpoint]]:
+def get_endpoints(logger: Logger) -> tuple[str, dict[str, set[Endpoint]]]:
     '''Return endpoints for the cluster
 
     * If VRFNodeConfigs defined: return spec.interfaces | .local
@@ -51,9 +51,11 @@ def get_endpoints(logger: Logger) -> dict[str, set[Endpoint]]:
     # VTEP, InternalIP, ExternalIP
     for endpoint_type in SupportedEndpointTypes:
         if all([vars(x)[endpoint_type] for x in specs.values()]):
-            logger.info('endpoints source: %s', endpoint_type)
-            return {
-                node: vars(endpoints)[endpoint_type]
-                for node, endpoints in specs.items()
-            }
-    return {}
+            return (
+                endpoint_type,
+                {
+                    node: vars(endpoints)[endpoint_type]
+                    for node, endpoints in specs.items()
+                },
+            )
+    return ('', {})

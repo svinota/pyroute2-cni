@@ -88,9 +88,6 @@ class IPSecController(BaseCRDWatchController[str]):
         self.node_status.register_header_budget(
             HeaderLayer.ENCRYPTION, HeaderProtocol.ESP, 37
         )
-        self.assume_node_ips = config.getboolean(
-            'ipsec', 'assume_node_ips', fallback=False
-        )
         self._applied: dict[
             str, tuple[str, str, tuple[tuple[int, str], ...]]
         ] = {}
@@ -157,22 +154,22 @@ class IPSecController(BaseCRDWatchController[str]):
                 }
             )
         )
-        desired = self._node_endpoints() if ports else {}
-        if desired is None:
+        source, desired = self._node_endpoints() if ports else ('', {})
+        if not desired:
             return {}
-        return self._reconcile_connections(desired, ports)
+        return self._reconcile_connections(source, desired, ports)
 
-    def _node_endpoints(self) -> dict[str, tuple[str, str]] | None:
+    def _node_endpoints(self) -> tuple[str, dict[str, tuple[str, str]]]:
         #
         #
-        node_specs = get_endpoints(self.log)
+        source, node_specs = get_endpoints(self.log)
 
         local_spec = node_specs.pop(self.node_name, None)
         if local_spec is None:
             self.log.warning(
                 'No IPs collected for local IKE endpoint %s', self.node_name
             )
-            return None
+            return ('', {})
 
         ret: dict[str, tuple[str, str]] = {}
         counter = count()
@@ -199,10 +196,11 @@ class IPSecController(BaseCRDWatchController[str]):
                 )
                 ret[connection_name] = (local_ts, remote_ts)
 
-        return ret
+        return (source, ret)
 
     def _reconcile_connections(
         self,
+        source: str,
         desired: dict[str, tuple[str, str]],
         ports: tuple[tuple[int, str], ...],
     ) -> dict[tuple[str, tuple[str, str]], str | None]:
@@ -246,7 +244,9 @@ class IPSecController(BaseCRDWatchController[str]):
                     continue
                 self._applied.pop(name, None)
                 self.log.info(
-                    'Load connection name=%s local=%s remote=%s ports=%s',
+                    'Load connection source=%s name=%s '
+                    'local=%s remote=%s ports=%s',
+                    source,
                     name,
                     local,
                     remote,

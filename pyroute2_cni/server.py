@@ -455,15 +455,14 @@ async def main(config: ConfigParser) -> None:
             node_status, window_seconds=traffic_window
         )
         namespace_controller = NamespaceController(config)
-        on_node_change = None
+        on_endpoints_change = None
         if config.getboolean(
             'network', 'ipsec_policy_enabled', fallback=False
         ):
             ipsec_controller = IPSecController(config, node_status)
-            if config.getboolean('ipsec', 'assume_node_ips', fallback=False):
-                on_node_change = ipsec_controller.request_reconcile
+            on_endpoints_change = ipsec_controller.request_reconcile
             start_task('ipsec', ipsec_controller.run())
-        node_controller = NodeController(frr_manager, on_node_change)
+        node_controller = NodeController(frr_manager, on_endpoints_change)
         vrfnodeconfig_controller = VRFNodeConfigController(config, frr_manager)
         vrfroutingpolicy_controller = VRFRoutingPolicyController(config)
         cniconfigselection_controller = CNIConfigSelectionController(config)
