@@ -18,7 +18,8 @@ from pyroute2_cni.managers.gateway_manager import GatewayManager
 IPBLOCK_GROUP = 'ipam.pyroute2.org'
 IPBLOCK_VERSION = 'v1alpha1'
 IPBLOCK_PLURAL = 'ipblocks'
-IPBLOCK_NAME_RE = re.compile(r'^vrf-\d+-\d+-\d+-\d+-\d+-\d+$')
+IPBLOCK_NAME_RE = re.compile(r'vrf-\d+(?:-\d+){4}(-\d+)?')
+IPBLOCK_MIGRATED_FROM = 'ipam.pyroute2.org/migrated-from-uid'
 
 
 class IPBlockConflict(RuntimeError):
@@ -82,7 +83,7 @@ class AddressPool:
 
     def _block_name(self, cidr: IPv4Network, vrf_table: int) -> str:
         safe_cidr = str(cidr.network_address).replace('.', '-')
-        return f'vrf-{vrf_table}-{safe_cidr}-{cidr.prefixlen}'
+        return f'vrf-{vrf_table}-{safe_cidr}'
 
     def _block_capacity(self, cidr: IPv4Network) -> int:
         return max(cidr.num_addresses - 2, 0)
@@ -95,11 +96,111 @@ class AddressPool:
         for item in response.get('items', []):
             metadata = item.get('metadata') or {}
             name = metadata.get('name') or item.get('name') or ''
-            if not IPBLOCK_NAME_RE.match(name):
+            if not IPBLOCK_NAME_RE.fullmatch(name):
                 logging.warning('skipping legacy IPBlock %s', name)
                 continue
             result.append(item)
         return result
+
+    def migrate_node_blocks(self) -> None:
+        api = self.k8s_custom_api
+        resource = (IPBLOCK_GROUP, IPBLOCK_VERSION, IPBLOCK_PLURAL)
+        for item in self._raw_block_items():
+            spec = item['spec']
+            if spec['nodeName'] != self.node_name:
+                continue
+            metadata = item['metadata']
+            old_name = metadata['name']
+            match = IPBLOCK_NAME_RE.fullmatch(old_name)
+            if match is None or match[1] is None:
+                continue
+
+            name = self._block_name(
+                IPv4Network(spec['cidr']), spec['vrfTable']
+            )
+            uid = metadata['uid']
+            labels = metadata.get('labels') or {}
+            status = item.get('status') or {}
+            body = {
+                'apiVersion': f'{IPBLOCK_GROUP}/{IPBLOCK_VERSION}',
+                'kind': 'IPBlock',
+                'metadata': {
+                    'name': name,
+                    'labels': labels,
+                    'annotations': {
+                        **(metadata.get('annotations') or {}),
+                        IPBLOCK_MIGRATED_FROM: uid,
+                    },
+                },
+                'spec': spec,
+            }
+            try:
+                api.create_cluster_custom_object(*resource, body)
+            except ApiException as err:
+                if err.status != 409:
+                    raise
+
+            target = api.get_cluster_custom_object(*resource, name)
+            target_meta = target['metadata']
+            if (
+                target['spec'] != spec
+                or (target_meta.get('labels') or {}) != labels
+                or target_meta.get('deletionTimestamp')
+            ):
+                raise IPBlockConflict(f'cannot migrate {old_name} to {name}')
+
+            target_status = target.get('status') or {}
+            if target_status != status:
+                annotations = target_meta.get('annotations') or {}
+                # Only an empty copy from this migration can be populated.
+                if (
+                    target_status
+                    or annotations.get(IPBLOCK_MIGRATED_FROM) != uid
+                ):
+                    raise IPBlockConflict(f'conflicting status for {name}')
+                api.replace_cluster_custom_object_status(
+                    *resource,
+                    name,
+                    {
+                        'apiVersion': body['apiVersion'],
+                        'kind': body['kind'],
+                        'metadata': {
+                            'name': name,
+                            'resourceVersion': target_meta['resourceVersion'],
+                        },
+                        'status': status,
+                    },
+                )
+                target = api.get_cluster_custom_object(*resource, name)
+                if (
+                    target['spec'] != spec
+                    or target['metadata']['uid'] != target_meta['uid']
+                    or target['metadata'].get('deletionTimestamp')
+                    or (target.get('status') or {}) != status
+                ):
+                    raise IPBlockConflict(
+                        f'migration verification failed for {name}'
+                    )
+
+            api.delete_cluster_custom_object(
+                *resource,
+                old_name,
+                body=k8s_client.V1DeleteOptions(
+                    preconditions=k8s_client.V1Preconditions(
+                        uid=uid, resource_version=metadata['resourceVersion']
+                    )
+                ),
+            )
+            try:
+                api.get_cluster_custom_object(*resource, old_name)
+            except ApiException as err:
+                if err.status != 404:
+                    raise
+            else:
+                raise IPBlockConflict(
+                    f'migration source still exists: {old_name}'
+                )
+            logging.info('Migrated IPBlock %s to %s', old_name, name)
 
     def _parse_block(self, item: dict[str, Any]) -> IPBlock:
         metadata = item.get('metadata') or {}

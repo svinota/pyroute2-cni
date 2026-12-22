@@ -422,6 +422,7 @@ async def main(config: ConfigParser) -> None:
         )
 
         address_pool = AddressPool(node_name, config)
+        await asyncio.to_thread(address_pool.migrate_node_blocks)
         plugin = Plugin(config, address_pool)
         try:
             await plugin.resync()
