@@ -34,11 +34,6 @@ class CNIConfigController(BaseCRDWatchController[CNIConfig]):
         return parse_cni_config(obj)
 
     def ensure_strongswan_psk(self) -> None:
-        if not self.config.getboolean(
-            'network', 'ipsec_policy_enabled', fallback=False
-        ):
-            return
-
         namespace = 'pyroute2-cni'
         name = 'strongswan-psk'
         api = k8s_client.CoreV1Api()

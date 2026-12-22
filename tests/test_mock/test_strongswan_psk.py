@@ -18,19 +18,6 @@ def bootstrap(monkeypatch):
     return cniconfig_controller.CNIConfigController(config), core
 
 
-@pytest.mark.parametrize('value', [None, 'false'])
-def test_disabled_does_not_access_secrets(bootstrap, value):
-    controller, core = bootstrap
-    if value is None:
-        controller.config.remove_option('network', 'ipsec_policy_enabled')
-    else:
-        controller.config.set('network', 'ipsec_policy_enabled', value)
-
-    controller.ensure_strongswan_psk()
-
-    core.assert_not_called()
-
-
 def test_existing_secret_is_preserved(bootstrap):
     controller, core = bootstrap
 
@@ -43,8 +30,12 @@ def test_existing_secret_is_preserved(bootstrap):
 
 
 @pytest.mark.parametrize('already_created', [False, True])
-def test_missing_secret_creates_one_ike_identity(bootstrap, already_created):
+@pytest.mark.parametrize('ipsec_enabled', ['true', 'false'])
+def test_missing_secret_creates_one_ike_identity(
+    bootstrap, already_created, ipsec_enabled
+):
     controller, core = bootstrap
+    controller.config.set('network', 'ipsec_policy_enabled', ipsec_enabled)
     api = core.return_value
     api.read_namespaced_secret.side_effect = ApiException(status=404)
     if already_created:
