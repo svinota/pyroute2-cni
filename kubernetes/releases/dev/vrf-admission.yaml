@@ -1,0 +1,75 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: protected-vrfdomains
+  namespace: pyroute2-cni
+# CM owns data.system-domain; leave data unmanaged by the overlay.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pyroute2-cm-vrf-protection
+  namespace: pyroute2-cni
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["protected-vrfdomains"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pyroute2-cm-vrf-protection
+  namespace: pyroute2-cni
+subjects:
+  - kind: ServiceAccount
+    name: pyroute2-cm-sa
+    namespace: pyroute2-cni
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pyroute2-cm-vrf-protection
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pyroute2-protect-vrfdomains
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["cni.pyroute2.org"]
+        apiVersions: ["v1alpha1"]
+        operations: ["DELETE"]
+        resources: ["vrfdomains"]
+        scope: Cluster
+  variables:
+    - name: systemDomain
+      expression: >-
+        has(params.data) && 'system-domain' in params.data
+        ? params.data['system-domain'] : ''
+  validations:
+    - expression: "variables.systemDomain != ''"
+      message: "VRFDomain deletion is blocked until CM publishes the system domain."
+    - expression: "oldObject.metadata.name != variables.systemDomain"
+      message: "The system VRFDomain is protected from deletion."
+    - expression: >-
+        !has(oldObject.metadata.annotations) ||
+        !('cni.pyroute2.org/deletion-protected' in oldObject.metadata.annotations) ||
+        oldObject.metadata.annotations['cni.pyroute2.org/deletion-protected'] != 'true'
+      message: "This VRFDomain is protected from deletion by its annotation."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pyroute2-protect-vrfdomains
+spec:
+  policyName: pyroute2-protect-vrfdomains
+  paramRef:
+    name: protected-vrfdomains
+    namespace: pyroute2-cni
+    parameterNotFoundAction: Deny
+  validationActions: ["Deny"]

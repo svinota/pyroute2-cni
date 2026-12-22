@@ -153,6 +153,21 @@ class CNIConfigController(BaseCRDWatchController[CNIConfig]):
     def ensure_default_vrf_domain(self) -> bool:
         default_vrf = int(self.config['default']['vrf'])
         default_name = f'vrf-{default_vrf}'
+        protection_configmap = self.config.get(
+            'default', 'vrf_protection_configmap', fallback=''
+        )
+        if protection_configmap:
+            namespace = 'pyroute2-cni'
+            api = k8s_client.CoreV1Api()
+            current = api.read_namespaced_config_map(
+                protection_configmap, namespace
+            )
+            if (current.data or {}).get('system-domain') != default_name:
+                api.patch_namespaced_config_map(
+                    protection_configmap,
+                    namespace,
+                    {'data': {'system-domain': default_name}},
+                )
         try:
             self.custom_api.get_cluster_custom_object(
                 self.group, self.version, 'vrfdomains', default_name

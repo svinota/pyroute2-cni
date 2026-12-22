@@ -25,8 +25,9 @@ spec:
     # Collection deletion has no request.name; check each existing CRD instead.
     - expression: >-
         request.resource.group != 'apiextensions.k8s.io' ||
-        oldObject.metadata.name != 'ipblocks.ipam.pyroute2.org'
-      message: "Remove the pyroute2-protect-ipblocks binding before intentionally deleting the IPBlock CRD."
+        !(oldObject.metadata.name in
+          ['ipblocks.ipam.pyroute2.org', 'vrfdomains.cni.pyroute2.org'])
+      message: "Remove the pyroute2-protect-ipblocks binding before intentionally deleting the IPBlock or VRFDomain CRD."
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

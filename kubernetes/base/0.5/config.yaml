@@ -60,6 +60,7 @@ data:
     prefix = 10.244.0.0
     prefixlen = 16
     system_vrf_type = l3vni
+    vrf_protection_configmap = protected-vrfdomains
 
     [network]
     network_policy_enabled = true
