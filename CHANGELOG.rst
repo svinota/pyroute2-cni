@@ -1,6 +1,48 @@
 Changelog
 =========
 
+0.5.1 (2026-12-23)
+------------------
+
+Protect IPAM and VRF resources from accidental deletion and improve IPsec
+reconciliation and node version reporting.
+
+Warning: Downgrades from 0.5.1 are not supported because the IPBlock naming
+convention has changed
+
+Added
+~~~~~
+
+- CRD: CNINodeVersion: version reports
+- Admission: protect IPBlocks and VRFDomains resources
+
+Fixed
+~~~~~
+
+- IPsec: deleting the last IPSecPolicy unloads managed connection profiles
+  and terminates their CHILD SAs after a successful API read.
+- Bootstrap: CM creates the required ``strongswan-psk`` Secret if absent,
+  even when IPsec policy enforcement is disabled.
+
+Changed
+~~~~~~~
+
+- IPsec: use the first address source available on every node: VTEP addresses
+  from VRFNodeConfig, then Node InternalIP, then Node ExternalIP.  Remove
+  ``assume_node_ips``. Adding or removing a node, or changing its IP addresses,
+  triggers an additional reconciliation
+
+Upgrade notes
+~~~~~~~~~~~~~
+
+- Apply the full ``kubernetes/crds/0.5`` bundle before the ``0.5.1`` workload
+  overlay. CNINodeStatus is defined in a separate file in that bundle;
+  its API is unchanged.
+- IPAM: IPBlock names no longer include the CIDR prefix length. For example,
+  ``vrf-42-10-244-0-0-26`` becomes ``vrf-42-10-244-0-0``. Each CNI agent
+  migrates its own blocks before serving CNI requests, copying their allocation
+  status before deleting the old objects. This migration is one-way.
+
 0.5.0 (2026-12-15)
 -----------------
 
