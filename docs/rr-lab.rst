@@ -353,16 +353,16 @@ names in ``examples/vrfnodeconfig.yaml``. If the RR address differs, update
 ``bgp router-id`` in ``frr.conf``, both nodes' ``routeReflectors`` lists, and
 the local VXLAN address in ``examples/frr/create-vrf.sh``.
 
-Start the standalone RR with the same FRR image tag (``0.3.11``) as the
-stable ``0.5.0`` overlay:
+Start the standalone RR with the same FRR image tag (``0.3.13``) as the
+stable ``0.5.1`` overlay:
 
 .. code-block::
 
     # Ubuntu / docker run:
-    docker run --rm -d -v ./examples/frr/:/etc/frr --privileged --network host --name frr ghcr.io/svinota/pyroute2-frr:0.3.11
+    docker run --rm -d -v ./examples/frr/:/etc/frr --privileged --network host --name frr ghcr.io/svinota/pyroute2-frr:0.3.13
 
     # Fedora / podman run:
-    sudo podman run --rm -d -v ./examples/frr/:/etc/frr:Z --privileged --network host --name frr ghcr.io/svinota/pyroute2-frr:0.3.11
+    sudo podman run --rm -d -v ./examples/frr/:/etc/frr:Z --privileged --network host --name frr ghcr.io/svinota/pyroute2-frr:0.3.13
 
 Once the FRR daemons are ready, load the mounted configuration explicitly.
 Unlike the Kubernetes sidecar, the standalone RR has no CNI process to

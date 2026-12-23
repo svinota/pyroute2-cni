@@ -31,13 +31,13 @@ Development version:
     kubectl wait --for=condition=Established crd/ipblocks.ipam.pyroute2.org
     kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/dev/
 
-Stable version (0.5.0):
+Stable version (0.5.1):
 
 .. code::
 
     kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/crds/0.5/
     kubectl wait --for=condition=Established crd/ipblocks.ipam.pyroute2.org
-    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/0.5.0/
+    kubectl apply -k https://github.com/svinota/pyroute2-cni/kubernetes/releases/0.5.1/
 
 This waits for the CRD to become established before applying the namespace,
 RBAC, ConfigMaps, controller deployments, and DaemonSet.
