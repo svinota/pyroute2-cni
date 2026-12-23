@@ -154,7 +154,10 @@ class IPSecController(BaseCRDWatchController[str]):
                 }
             )
         )
-        source, desired = self._node_endpoints() if ports else ('', {})
+        if not ports:
+            return self._reconcile_connections('', {}, ())
+
+        source, desired = self._node_endpoints()
         if not desired:
             return {}
         return self._reconcile_connections(source, desired, ports)
