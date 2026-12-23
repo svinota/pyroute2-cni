@@ -52,7 +52,7 @@ def endpoints(monkeypatch):
     local.InternalIP.add(Endpoint('192.168.0.1'))
     peer = Endpoints()
     peer.InternalIP.add(Endpoint('192.168.0.2'))
-    ret = {'local': local.InternalIP, 'peer': peer.InternalIP}
+    ret = ('InternalIP', {'local': local.InternalIP, 'peer': peer.InternalIP})
     monkeypatch.setattr(module, 'get_endpoints', lambda *_: ret)
 
 
