@@ -108,7 +108,7 @@ Access FRR shell:
 
 .. code::
 
-    kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c pyroute2-frr -- vtysh
+    kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c frr -- vtysh
 
 It might be handy to add it as an alias in `.bashrc`.
 
@@ -123,8 +123,7 @@ Useful vtysh commands:
 Configuration
 =============
 
-The default settings start the CNI with full-mesh BGP and one system VRF,
-using the interfaces of the default route as VTEPs.
+The default settings start the CNI with full-mesh BGP and one system VRF.
 
 This should be enough to run a medium-sized cluster in most typical setups.
 
@@ -136,8 +135,10 @@ If you want to customize the CNI, use the following CRDs:
 
 **VRFNodeConfig**
 
-If a CNI process doesn't find a corresponding `VRFNodeConfig`, it defaults
-to the interface used for the default route and its primary address.
+If no configured VTEP interface matches, the CNI uses the outgoing interface
+(``oif``) and preferred source address (``prefsrc``) from a route lookup to
+``1.1.1.1`` at startup. If the lookup returns no ``prefsrc``, the CNI uses
+``127.0.0.1``. The lookup does not send traffic to ``1.1.1.1``.
 
 Otherwise, `VRFNodeConfig` helps configure these parameters on a per-node
 basis:
@@ -166,6 +167,10 @@ basis:
 
 If no `routeReflectors` are given, the CNI builds a BGP mesh in the cluster.
 
+Changing `VRFNodeConfig` refreshes BGP peering but does not by itself
+reconcile existing VXLAN interfaces. VTEP settings are read when the
+corresponding `VRFDomain` is reconciled.
+
 .. warning::
 
     Nodes using full-mesh discovery prefer a peer's `routerId` over its
@@ -180,8 +185,9 @@ If no `routeReflectors` are given, the CNI builds a BGP mesh in the cluster.
 
 **VRFDomain**
 
-If there are no `VRFDomain` CRs defined, the cluster config manager
-(`pyroute2-cm`) creates a default one (`vrf-42`) with one `l3vni` attachment.
+At startup, the cluster config manager (`pyroute2-cm`) creates the system
+`VRFDomain` if its configured name is missing, even if other domains exist.
+The default is `vrf-42` with one `l3vni` attachment.
 
 Here is an example `VRFDomain` you can use to create your own:
 
@@ -290,7 +296,7 @@ to neighbors.
 Monitoring
 ==========
 
-The `pyroute2-cni` container exposes `/livez`, `/readyz`, and `/metrics`
+The `cni` container exposes `/livez`, `/readyz`, and `/metrics`
 on port `24800`.
-The `pyroute2-frr` container exposes probe endpoints (`/livez`, `/readyz`)
+The `frr` container exposes probe endpoints (`/livez`, `/readyz`)
 on port `24801`.

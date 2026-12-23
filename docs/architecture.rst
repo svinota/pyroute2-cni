@@ -30,16 +30,16 @@ The plugin workflow:
 Server
 ------
 
-Container: pyroute2-frr
-~~~~~~~~~~~~~~~~~~~~~~~
+Container: frr
+~~~~~~~~~~~~~~
 
 * image: `ghcr.io/svinota/pyroute2-frr:{version}`
 * runs FRR: zebra, staticd, bgpd
 * runs EVPN-VXLAN controlplane
 * exposes and monitors a UNIX socket to reload configuration
 
-Container: pyroute2-cni
-~~~~~~~~~~~~~~~~~~~~~~~
+Container: cni
+~~~~~~~~~~~~~~
 
 * image:  `ghcr.io/svinota/pyroute2-cni:{version}`
 * uses the host network namespace
@@ -74,7 +74,7 @@ The server keeps node state synchronised with background controllers:
 
 * `NamespaceController` watches namespaces and triggers namespace lifecycle hooks.
 * `VRFController` watches `VRFDomain` objects, creates or removes VRFs and VXLAN-backed bridges, and reconciles firewall rules.
-* `VRFNodeConfigController` watches `VRFNodeConfig` and applies node-specific BGP and interface settings.
+* `VRFNodeConfigController` watches `VRFNodeConfig` and refreshes BGP peering. The `VRFController` reads VTEP interface settings when it reconciles a domain.
 * `VRFRoutingPolicyController` watches `VRFRoutingPolicy` and applies routing policy rules.
 * `CNIConfigSelectionController` watches `CNIConfigSelection/default` and applies the selected CNI config on each node.
 * ``IPSecController`` watches ``IPSecPolicy`` and reconciles IKE profiles and
@@ -92,8 +92,8 @@ CM flow
 The `pyroute2-cm` deployment provides cluster bootstrap for config CRDs:
 
 * watches and reconciles `CNIConfig` resources
-* ensures `CNIConfigSelection/default` exists
-* ensures the default `VRFDomain` exists using values from `server-config`
+* creates `CNIConfigSelection/default` at startup if it is missing
+* creates the system `VRFDomain` at startup if its configured name is missing, using values from `server-config`
 * creates the shared ``strongswan-psk`` Secret at startup if it does not
   already exist, even when IPsec policy enforcement is disabled
 * keeps default/control-plane bootstrap logic out of the node-local privileged CNI daemon

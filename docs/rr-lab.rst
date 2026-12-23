@@ -15,9 +15,9 @@ In this guide, we will:
 #. create a tenant VRF
 #. announce a prefix from the provider network to the VRF
 
-This quickstart walks through the full path from a fresh test cluster to a
-working tenant VRF with BGP reachability. It is intended to show both the
-minimum setup and the expected end state.
+This quickstart walks through the setup from a fresh test cluster to a
+tenant VRF with an imported EVPN route. It verifies route propagation and
+installation, not end-to-end workload connectivity.
 
 Contents
 --------
@@ -128,7 +128,8 @@ Kubernetes v1.37.0 instead:
     . env.sh
 
 As an alternative to creating a persistent lab with ``make vm``, you can
-run installation and functional tests with ``make test``. This provisions
+run ``make test``, which runs unit and mock tests, then installation and
+functional tests with the ``0.5`` CRD bundle and ``dev`` overlay. This provisions
 a fresh cluster and destroys it after successful completion; it is not a
 subsequent step in this lab. A failed run can leave the environment intact
 for debugging.
@@ -215,9 +216,9 @@ then wait for the CNI pods to become ready:
 List the CRDs
 -------------
 
-By default, the CNI creates a `VRFDomain` instance with values from the
-`server-config` ConfigMap.  `VRFDomain` is the cluster-wide default VRF
-template. It defines the base prefix and the tenant allocation layout:
+At startup, the config manager creates the system `VRFDomain` if its
+configured name is missing. It uses values from the `server-config`
+ConfigMap, including the pod network prefix and IPBlock size:
 
 .. code-block::
 
@@ -286,14 +287,12 @@ state on the node.
 
 .. code-block::
 
-    $ kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c pyroute2-frr -- vtysh
-
-    Hello, this is FRRouting (version 8.4_git).
-    Copyright 1996-2005 Kunihiro Ishiguro, et al.
+    $ kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c frr -- vtysh
 
     cni-test-0#
 
-Here you can check VRF, BGP status, routes and much more:
+Use ``show version`` to check the running FRR version. You can also inspect
+VRFs, BGP status, and routes:
 
 .. code-block::
 
@@ -346,23 +345,36 @@ have two or more RRs, but for testing purposes we will set up one.
 
 .. note:: `RR` here means route reflector.
 
-First, adjust the example config files. Set the correct addresses for both the
-RR and the test node. In our example, the node has address `192.168.124.54`,
-and the host is `192.168.124.1`:
+Adjust the example configuration to match your topology. The examples use
+``192.168.124.47`` for ``cni-test-0``, ``192.168.124.217`` for ``cni-test-1``,
+and ``192.168.124.1`` for the RR host's libvirt bridge. Set the node peer
+addresses in ``examples/frr/frr.conf`` and the node addresses and interface
+names in ``examples/vrfnodeconfig.yaml``. If the RR address differs, update
+``bgp router-id`` in ``frr.conf``, both nodes' ``routeReflectors`` lists, and
+the local VXLAN address in ``examples/frr/create-vrf.sh``.
 
-.. code-block::
-
-    $ vim ./examples/frr/frr.conf  # set your peers
-
-Once the configs are fixed, start FRR in a container:
+Start the standalone RR with the same FRR image tag (``0.3.11``) as the
+stable ``0.5.0`` overlay:
 
 .. code-block::
 
     # Ubuntu / docker run:
-    docker run --rm -it -v ./examples/frr/:/etc/frr --privileged --network host --name frr ghcr.io/svinota/pyroute2-frr:0.0.16
+    docker run --rm -d -v ./examples/frr/:/etc/frr --privileged --network host --name frr ghcr.io/svinota/pyroute2-frr:0.3.11
 
     # Fedora / podman run:
-    sudo podman run --rm -it -v ./examples/frr/:/etc/frr:Z --privileged --network host --name frr ghcr.io/svinota/pyroute2-frr:0.0.16
+    sudo podman run --rm -d -v ./examples/frr/:/etc/frr:Z --privileged --network host --name frr ghcr.io/svinota/pyroute2-frr:0.3.11
+
+Once the FRR daemons are ready, load the mounted configuration explicitly.
+Unlike the Kubernetes sidecar, the standalone RR has no CNI process to
+request a reload:
+
+.. code-block:: bash
+
+    # Docker:
+    docker exec frr vtysh -b
+
+    # Podman:
+    sudo podman exec frr vtysh -b
 
 Alternatively, you can use your existing BGP routers, but then adjust
 your setup accordingly in order to inject prefixes.
@@ -412,9 +424,9 @@ the VRFNodeConfig from examples:
         - name: enp1s0
           local: 192.168.124.217
  
-The `VRFNodeConfig` declares the local interface that participates in the
-BGP setup. Route reflectors are optional; if none are specified, the CNI
-builds a BGP mesh within the cluster.
+The `VRFNodeConfig` declares the local interface for VXLAN. Route reflectors
+are optional; if none are specified, the CNI builds a BGP mesh within the
+cluster.
 
 .. code-block::
 
@@ -435,7 +447,7 @@ Let's check the BGP summary on the node:
 
 .. code-block::
 
-    $ kubectl -n pyroute2-cni exec daemonsets/pyroute2-cni -c pyroute2-frr -- vtysh -c "show bgp summary"
+    $ kubectl -n pyroute2-cni exec daemonsets/pyroute2-cni -c frr -- vtysh -c "show bgp summary"
 
     IPv4 Unicast Summary (VRF default):
     BGP router identifier 192.168.124.47, local AS number 65000 vrf-id 0
@@ -512,7 +524,7 @@ Check that L3 VRF `vrf-200` has appeared in the CNI BGP shell:
 
 .. code-block::
 
-    $ kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c pyroute2-frr -- vtysh
+    $ kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c frr -- vtysh
     ...
     cni-test-0# show evpn vni
     VNI        Type VxLAN IF              # MACs   # ARPs   # Remote VTEPs  Tenant VRF
@@ -603,7 +615,7 @@ Here we see the route. But let's check it on the Kubernetes side:
 
 .. code-block::
 
-    $ kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c pyroute2-frr -- vtysh
+    $ kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c frr -- vtysh
     ...
     cni-test-0# show ip route vrf vrf-200
     Codes: K - kernel route, C - connected, S - static, R - RIP,
@@ -618,9 +630,12 @@ Here we see the route. But let's check it on the Kubernetes side:
     B>* 10.150.0.0/26 [200/0] via 192.168.124.217, l3br-200 onlink, weight 1, 00:04:27
     C>* 10.150.0.64/26 is directly connected, l3br-200, 00:04:27
 
-Now `1.2.3.0/24` is reachable from the Kubernetes pods in the tenant VRF.
-
-Congrats! The integration is complete.
+The RR advertised ``1.2.3.0/24`` as an EVPN type-5 route, and the Kubernetes
+node installed it in ``vrf-200``. This verifies route propagation and
+installation; the script does not create a destination in that subnet.
+To test end-to-end reachability, provision a provider-side destination in
+the prefix with a return route to the tenant pod subnet, then connect to it
+from a pod in ``test-namespace``.
 
 Troubleshooting
 ---------------

@@ -18,7 +18,7 @@ The flow is:
 
 #. create one or more `CNIConfig` objects
 #. set `CNIConfigSelection/default.spec.activeRef.name`
-#. `pyroute2-cni` daemonset writes only the selected config file on each node
+#. `pyroute2-cni` DaemonSet writes the selected config file on each node
 
 The active file is written under:
 
@@ -28,7 +28,7 @@ The active file is written under:
 Prerequisites
 -------------
 
-Install the 0.4 CRD bundle and workloads using the
+Install the 0.5 CRD bundle and workloads using the
 :ref:`stable installation instructions <standard-kubernetes-install>`.
 
 Ensure both controllers are running:
@@ -39,8 +39,9 @@ Ensure both controllers are running:
 Default CRDs
 ------------
 
-By default, `pyroute2-cm` creates `CNIConfig` `cbr0` and
-`CNIConfigSelection` `default`, which points to that `CNIConfig`.
+During startup, if `CNIConfigSelection/default` is missing, `pyroute2-cm`
+ensures `CNIConfig` `cbr0` exists and creates the selection pointing to it.
+Deleting the selection does not trigger CM to recreate it while running.
 
 The config has `spec.fileName: 99-pyroute2.conflist`, so it's safe to
 deploy `pyroute2-cni` alongside other CNIs in order to experiment with it.
@@ -89,12 +90,17 @@ Example:
       activeRef:
         name: pyroute2-test
 
-Node-local `pyroute2-cni` processes watch `CNIConfigSelection` and:
+Each node applies the selected config at startup and when
+`CNIConfigSelection/default` is created or its spec changes. Nodes do not watch
+`CNIConfig` objects: editing the selected config or creating a previously
+missing target does not by itself update the node's file. If the selection or
+its target is missing, the node keeps its last good config.
 
-* write the active config file
-* remove files for other non-selected `CNIConfig` objects
-* ignore files that belong to other CNIs and have no corresponding `CNIConfig` object
-* ignore `CNIConfigSelection` objects other than `default`
+After writing the selected file, the node removes the files named by
+`spec.fileName` of the other `CNIConfig` objects that currently exist. Use
+distinct filenames that do not belong to another CNI. Deleting a candidate or
+changing its filename can leave the previous file on disk, since the node
+does not track old filenames.
 
 Rendered file format
 --------------------
@@ -133,20 +139,18 @@ Check active file on a node:
 
 .. code-block::
 
-    kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c pyroute2-cni -- ls -l /host/etc/cni/net.d
+    kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c cni -- ls -l /host/etc/cni/net.d
 
 Check rendered content:
 
 .. code-block::
 
-    kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c pyroute2-cni -- cat /host/etc/cni/net.d/10-pyroute2-test.conflist
+    kubectl -n pyroute2-cni exec -ti daemonsets/pyroute2-cni -c cni -- cat /host/etc/cni/net.d/10-pyroute2-test.conflist
 
 Notes
 -----
 
 * CRDs are cluster-scoped.
 * Activation uses only `CNIConfigSelection.spec.activeRef.name`.
-* If no `CNIConfig` exists, the config manager creates a default one automatically.
+* If no `CNIConfig` exists at CM startup, CM creates the default config.
 * Only `pyroute2-cm` bootstraps `CNIConfig` and `CNIConfigSelection/default`.
-* If selection points to a missing `CNIConfig`, nodes keep the last good config.
-* If `CNIConfigSelection/default` is deleted, CNI keeps the last good config until CM recreates it.

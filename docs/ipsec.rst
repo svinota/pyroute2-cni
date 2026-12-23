@@ -47,7 +47,7 @@ It reconciles when a node is added or removed or its ``InternalIP`` or
 ``ExternalIP`` addresses change, and continues to reconcile periodically.
 
 The controller loads profiles through VICI and automatically initiates missing
-CHILD SAs from the node whose name sorts first in each pair. Manual peer
+CHILD SAs from the node whose encoded id sorts first in each pair. Manual peer
 configuration and manual initiation are not needed.
 
 Verify encryption

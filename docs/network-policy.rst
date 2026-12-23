@@ -12,6 +12,11 @@ Ingress supports pod and namespace selectors, numeric destination ports,
 and port ranges (``endPort``). Egress, IPv6 enforcement, and named ports are
 not supported. Traffic other than TCP/UDP is not filtered by these policies.
 
+Pod and namespace selectors used as ingress peers match only pods with a
+managed IP allocation in the same VRF as the destination pod. A matching
+label alone does not allow traffic across VRFs. An ``ipBlock`` peer matches
+the source IP instead of a managed pod allocation.
+
 IPv4 ipBlock
 ------------
 
@@ -44,7 +49,7 @@ policy can still allow the same traffic.
               port: 8081
 
 Replace the documentation CIDRs with reachable source ranges and use a pod
-in ``demo`` labeled ``app: nginx-ingress-test`` and listening on TCP 8081.
+in ``default`` labeled ``app: nginx-ingress-test`` and listening on TCP 8081.
 Test fresh connections directly to the pod IP from inside and outside the
 exception. Check for other applicable policies before interpreting the result.
 
