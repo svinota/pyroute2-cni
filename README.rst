@@ -296,7 +296,15 @@ to neighbors.
 Monitoring
 ==========
 
+``CNINodeVersion`` is a per-node startup snapshot of configured CNI, FRR,
+and strongSwan image versions and detected component versions. Use
+``kubectl get cninodeversions.cni.pyroute2.org -o wide`` to view it, including
+the CNI build's ``git describe`` when available.
+
 The `cni` container exposes `/livez`, `/readyz`, and `/metrics`
 on port `24800`.
 The `frr` container exposes probe endpoints (`/livez`, `/readyz`)
 on port `24801`.
+
+See `Monitoring and Troubleshooting <https://cni.pyroute2.org/monitoring.html>`_
+for details on node reports, probes, and metrics.
