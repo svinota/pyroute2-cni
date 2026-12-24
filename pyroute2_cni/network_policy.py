@@ -2,7 +2,9 @@ import argparse
 import asyncio
 import json
 import logging
+from collections.abc import Callable, Iterable
 from configparser import ConfigParser
+from functools import partial
 from ipaddress import IPv4Address
 
 from kubernetes import client as k8s_client
@@ -10,32 +12,67 @@ from kubernetes import config as k8s_config
 from pyroute2_cni.address_pool import AddressPool
 from pyroute2_cni.controllers.network_policy_controller import (
     NetworkPolicyController,
+    RequiredPod,
     compile_policies,
 )
-from pyroute2_cni.network_policy_nft import compile_commands
+from pyroute2_cni.network_policy_nft import (
+    CompiledNetworkPolicy,
+    compile_commands,
+)
+
+
+class NetworkPolicyOutput(CompiledNetworkPolicy):
+    node: str
+    warnings: list[str]
+
+
+OutputFilter = Callable[[NetworkPolicyOutput], str]
+
+
+def _render_nft(
+    state: NetworkPolicyOutput, *, node_sources: Iterable[IPv4Address]
+) -> str:
+    return '\n'.join(compile_commands(state, node_sources=node_sources))
 
 
 class KubeconfigAddressPool(AddressPool):
-    def _load_k8s_clients(self):
-        k8s_config.load_kube_config()
+    def _load_k8s_clients(
+        self,
+    ) -> tuple[k8s_client.CustomObjectsApi, k8s_client.CoreV1Api]:
+        k8s_config.load_kube_config()  # type: ignore[attr-defined]
         return k8s_client.CustomObjectsApi(), k8s_client.CoreV1Api()
 
 
 class StdoutNetworkPolicyController(NetworkPolicyController):
-    def __init__(self, config, address_pool, *, output_filter=None):
+    def __init__(
+        self,
+        config: ConfigParser,
+        address_pool: AddressPool,
+        *,
+        output_filter: OutputFilter | None = None,
+    ) -> None:
         super().__init__(config, address_pool)
         self.output_filter = output_filter
         self.last_output: str | None = None
 
-    async def reconcile(self, required=None):
+    async def reconcile(self, required: RequiredPod | None = None) -> None:
         async with self.lock:
-            snapshot = await asyncio.to_thread(self.snapshot)
-            desired, warnings = compile_policies(*snapshot, self.node_name)
+            policies, pods, namespaces, allocations, domains, _ = (
+                await asyncio.to_thread(self.snapshot)
+            )
+            desired, warnings = compile_policies(
+                policies,
+                pods,
+                namespaces,
+                allocations,
+                domains,
+                self.node_name,
+            )
             for message in sorted(warnings - self.warnings):
                 logging.warning('networkpolicy: %s', message)
             self.warnings = warnings
 
-            state = {
+            state: NetworkPolicyOutput = {
                 'node': self.node_name,
                 **desired,
                 'warnings': sorted(warnings),
@@ -50,7 +87,9 @@ class StdoutNetworkPolicyController(NetworkPolicyController):
                 self.last_output = output
 
 
-async def main(node: str, *, output_filter=None) -> None:
+async def main(
+    node: str, *, output_filter: OutputFilter | None = None
+) -> None:
     config = ConfigParser()
     config.read_dict(
         {
@@ -87,17 +126,12 @@ def run() -> None:
         help='Local node IPv4 address; required for nft, repeat as needed',
     )
     args = parser.parse_args()
-    output_filter = None
+    output_filter: OutputFilter | None = None
     if args.output == 'nft':
         if not args.node_source:
             parser.error('--node-source is required for --output nft')
 
-        def render_nft(state):
-            return '\n'.join(
-                compile_commands(state, node_sources=args.node_source)
-            )
-
-        output_filter = render_nft
+        output_filter = partial(_render_nft, node_sources=args.node_source)
 
     logging.basicConfig(level=logging.INFO)
     try:

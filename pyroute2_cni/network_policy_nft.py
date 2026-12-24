@@ -4,12 +4,35 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Iterable, Sequence
 from ipaddress import IPv4Address, IPv4Network, collapse_addresses
+from typing import Literal, NotRequired, TypedDict
 
 TABLE = 'ip pyroute2-cni-policy'
 
+Direction = Literal['ingress', 'egress']
+Endpoint = tuple[str, str]
+AllowRule = tuple[str | None, str, int, int]
 
-def _name(value):
+
+class PolicyChain(TypedDict):
+    policy: str
+    direction: NotRequired[Direction]
+    targets: str
+    allow: Sequence[AllowRule]
+    tail: Literal['return']
+
+
+class CompiledNetworkPolicy(TypedDict):
+    sets: dict[str, Sequence[Endpoint]]
+    chains: dict[str, PolicyChain]
+    cidr_sets: NotRequired[dict[str, Sequence[str]]]
+    allow_unselected: Sequence[Endpoint]
+    egress_selected: NotRequired[Sequence[Endpoint]]
+    node_sources: NotRequired[tuple[str, ...]]
+
+
+def _name(value: str) -> str:
     # Object names are identifiers, not quoted string values.
     if not isinstance(value, str) or not re.fullmatch(
         r'[A-Za-z_][A-Za-z0-9_.-]{0,254}', value
@@ -18,7 +41,7 @@ def _name(value):
     return value
 
 
-def _endpoint(bridge, address):
+def _endpoint(bridge: str, address: str) -> str:
     if not isinstance(bridge, str) or not re.fullmatch(
         r'[A-Za-z0-9_.:-]{1,15}', bridge
     ):
@@ -26,25 +49,53 @@ def _endpoint(bridge, address):
     return f'"{bridge}" . {IPv4Address(address)}'
 
 
-def compile_commands(desired, *, node_sources):
+def compile_commands(
+    desired: CompiledNetworkPolicy,
+    *,
+    node_sources: Iterable[str | IPv4Address],
+) -> list[str]:
     """Return one complete nft batch, without reading or applying state.
 
-    Each policy chain accepts established/related traffic before checking
-    its explicit ingress permissions. This does not provide conntrack
-    isolation between VRFs.
+    Ingress retains its established/related exception. Egress exempts only
+    established replies, not established traffic in the original direction.
+    Neither exception provides conntrack isolation between VRFs.
     """
-    unselected = {tuple(endpoint) for endpoint in desired['allow_unselected']}
-    sets = {**desired['sets'], 'allow_unselected': unselected}
+    unselected = {
+        (bridge, address) for bridge, address in desired['allow_unselected']
+    }
+    sets: dict[str, Iterable[Endpoint]] = {
+        **desired['sets'],
+        'allow_unselected': unselected,
+    }
     cidr_sets = desired.get('cidr_sets', {})
+    reserved = {'self_traffic', 'forward', 'forward_egress', 'egress_selected'}
     if not isinstance(cidr_sets, dict):
         raise ValueError('cidr_sets must be a mapping')
-    if cidr_sets.keys() & (sets.keys() | {'self_traffic', 'forward'}):
+    if cidr_sets.keys() & (sets.keys() | reserved):
         raise ValueError('duplicate or reserved CIDR set name')
-    chains = desired['chains']
+    chains = sorted(desired['chains'].items())
     if 'managed' not in sets:
         raise ValueError('missing managed set')
-    if {'forward', 'allow_unselected'} & chains.keys():
+    if (reserved | {'allow_unselected'}) & desired['chains'].keys():
         raise ValueError('reserved policy chain name')
+    if {'forward_egress', 'egress_selected'} & sets.keys():
+        raise ValueError('reserved endpoint set name')
+
+    egress_selected = desired.get('egress_selected', ())
+    for _, policy in chains:
+        if policy['tail'] != 'return':
+            raise ValueError(f'unsupported policy tail: {policy["tail"]!r}')
+        if policy['targets'] not in sets:
+            raise ValueError(f'missing target set: {policy["targets"]!r}')
+        policy_direction = policy.get('direction', 'ingress')
+        if policy_direction not in {'ingress', 'egress'}:
+            raise ValueError(
+                f'unsupported policy direction: {policy_direction!r}'
+            )
+        if policy_direction == 'egress' and 'egress_selected' not in desired:
+            raise ValueError('missing egress_selected in egress snapshot')
+    if egress_selected:
+        sets['egress_selected'] = egress_selected
 
     sources = sorted({str(IPv4Address(ip)) for ip in node_sources})
     if not sources:
@@ -76,7 +127,7 @@ def compile_commands(desired, *, node_sources):
             not isinstance(cidr, str) or '/' not in cidr for cidr in cidrs
         ):
             raise ValueError(f'invalid IPv4 CIDRs for set {name!r}')
-        elements = [
+        cidr_elements = [
             str(network)
             for network in collapse_addresses(
                 IPv4Network(cidr, strict=False) for cidr in cidrs
@@ -86,16 +137,16 @@ def compile_commands(desired, *, node_sources):
             f'add set {TABLE} {_name(name)} '
             '{ type ipv4_addr; flags interval; }'
         )
-        if elements:
+        if cidr_elements:
             commands.append(
                 f'add element {TABLE} {_name(name)} '
-                '{ ' + ', '.join(elements) + ' }'
+                '{ ' + ', '.join(cidr_elements) + ' }'
             )
 
     self_elements = sorted(
         f'{_endpoint(bridge, address)} . {IPv4Address(address)}'
         for bridge, address in (
-            {tuple(endpoint) for endpoint in sets['managed']} - unselected
+            {(iface, ip) for iface, ip in sets['managed']} - unselected
         )
     )
     commands.append(
@@ -112,19 +163,24 @@ def compile_commands(desired, *, node_sources):
         f'add chain {TABLE} forward '
         '{ type filter hook forward priority 0; policy drop; }'
     )
-    for name in sorted(chains):
+    if egress_selected:
+        # An accept in either base chain does not skip the other check.
+        commands.append(
+            f'add chain {TABLE} forward_egress '
+            '{ type filter hook forward priority 1; policy accept; }'
+        )
+    for name, _ in chains:
         commands.append(f'add chain {TABLE} {_name(name)}')
 
-    for name, policy in sorted(chains.items()):
-        if policy['tail'] != 'return':
-            raise ValueError(f'unsupported policy tail: {policy["tail"]!r}')
-        if policy['targets'] not in sets:
-            raise ValueError(f'missing target set: {policy["targets"]!r}')
-
+    for name, policy in chains:
         prefix = f'add rule {TABLE} {_name(name)}'
-        commands.append(
-            f'{prefix} ct state {{ established, related }} counter accept'
-        )
+        if policy.get('direction') == 'egress':
+            iface, peer_addr = 'iifname', 'daddr'
+        else:
+            iface, peer_addr = 'oifname', 'saddr'
+            commands.append(
+                f'{prefix} ct state {{ established, related }} counter accept'
+            )
         for peer, protocol, start, end in policy['allow']:
             if protocol not in {'tcp', 'udp'}:
                 raise ValueError(f'unsupported protocol: {protocol!r}')
@@ -138,9 +194,9 @@ def compile_commands(desired, *, node_sources):
             match = f'meta l4proto {protocol}'
             if peer is not None:
                 if peer in cidr_sets:
-                    match += f' ip saddr @{_name(peer)}'
+                    match += f' ip {peer_addr} @{_name(peer)}'
                 elif peer in sets:
-                    match += f' oifname . ip saddr @{_name(peer)}'
+                    match += f' {iface} . ip {peer_addr} @{_name(peer)}'
                 else:
                     raise ValueError(f'missing peer set: {peer!r}')
             if (start, end) != (0, 65535):
@@ -149,29 +205,52 @@ def compile_commands(desired, *, node_sources):
             commands.append(f'{prefix} {match} counter accept')
         commands.append(f'{prefix} counter return')
 
-    forward = f'add rule {TABLE} forward'
-    commands.extend(
-        [
-            f'{forward} meta l4proto != {{ tcp, udp }} counter accept',
-            f'{forward} oifname . ip daddr != @managed counter accept',
-            f'{forward} ip saddr {{ {", ".join(sources)} }} counter accept',
-            f'{forward} oifname . ip saddr . ip daddr '
-            '@self_traffic counter accept',
-        ]
-    )
-
-    for name, policy in sorted(chains.items()):
+    for direction, chain, target_expr, final_rule in (
+        (
+            'ingress',
+            'forward',
+            'oifname . ip daddr',
+            '@allow_unselected counter accept',
+        ),
+        (
+            'egress',
+            'forward_egress',
+            'iifname . ip saddr',
+            '@egress_selected counter drop',
+        ),
+    ):
+        if direction == 'egress' and not egress_selected:
+            continue
+        forward = f'add rule {TABLE} {chain}'
         commands.append(
-            f'{forward} oifname . ip daddr '
-            f'@{_name(policy["targets"])} counter jump {_name(name)}'
+            f'{forward} meta l4proto != {{ tcp, udp }} counter accept'
         )
-    commands.append(
-        f'{forward} oifname . ip daddr @allow_unselected counter accept'
-    )
+        if direction == 'ingress':
+            commands.extend(
+                [
+                    f'{forward} oifname . ip daddr != @managed counter accept',
+                    f'{forward} ip saddr {{ {", ".join(sources)} }} '
+                    'counter accept',
+                    f'{forward} oifname . ip saddr . ip daddr '
+                    '@self_traffic counter accept',
+                ]
+            )
+        else:
+            commands.append(
+                f'{forward} ct direction reply ct state established '
+                'counter accept'
+            )
+        for name, policy in chains:
+            if policy.get('direction', 'ingress') == direction:
+                commands.append(
+                    f'{forward} {target_expr} @{_name(policy["targets"])}'
+                    f' counter jump {_name(name)}'
+                )
+        commands.append(f'{forward} {target_expr} {final_rule}')
     return commands
 
 
-def run():
+def run() -> None:
     parser = argparse.ArgumentParser(
         description=(
             'Render one NetworkPolicy JSON snapshot as a complete '
@@ -186,7 +265,7 @@ def run():
     )
     args = parser.parse_args()
     try:
-        desired = json.load(sys.stdin)
+        desired: CompiledNetworkPolicy = json.load(sys.stdin)
         commands = compile_commands(desired, node_sources=args.node_source)
     except (KeyError, TypeError, ValueError) as error:
         parser.error(str(error))

@@ -9,11 +9,27 @@ import pytest
 
 from pyroute2_cni import network_policy as runner
 from pyroute2_cni.controllers import network_policy_controller, watch_helper
+from pyroute2_cni.crds.vrf_domain import VRFAttachment, VRFDomain
+
+
+@pytest.fixture
+def domains():
+    return {
+        42: VRFDomain(
+            name='vrf-42',
+            vrf=42,
+            table=42,
+            prefix='10.0.0.0',
+            prefixlen=24,
+            ipblocklen=28,
+            attachments=[VRFAttachment('l3vni', 42, 4789)],
+        )
+    }
 
 
 @pytest.mark.parametrize('output_format', ['json', 'nft'])
 def test_stdout_snapshots_without_netlink_or_nft(
-    monkeypatch, capsys, output_format
+    monkeypatch, capsys, output_format, domains
 ):
     config = ConfigParser()
     config.read_dict({'network': {'node_name': 'node-a'}})
@@ -54,7 +70,8 @@ def test_stdout_snapshots_without_netlink_or_nft(
             pods,
             {'default': {'metadata': {'name': 'default'}}},
             {'pod-1': ('node-a', 42, '10.0.0.2')},
-            {42: 'l3br-42'},
+            domains,
+            set(),
         )
     )
     controller.replace_table = AsyncMock(
@@ -113,13 +130,13 @@ def output_controller():
     config = ConfigParser()
     config.read_dict({'network': {'node_name': 'node-a'}})
     controller = runner.StdoutNetworkPolicyController(config, MagicMock())
-    controller.snapshot = MagicMock(return_value=([], {}, {}, {}, {}))
+    controller.snapshot = MagicMock(return_value=([], {}, {}, {}, {}, set()))
     return controller
 
 
 @pytest.mark.parametrize('output_format', ['json', 'nft'])
 def test_ipblock_stdout_preserves_cidr_sets_without_side_effects(
-    output_controller, monkeypatch, capsys, output_format
+    output_controller, monkeypatch, capsys, output_format, domains
 ):
     controller = output_controller
     controller.snapshot.return_value = (
@@ -151,7 +168,8 @@ def test_ipblock_stdout_preserves_cidr_sets_without_side_effects(
         {'pod-1': {'metadata': {'namespace': 'default'}}},
         {},
         {'pod-1': ('node-a', 42, '10.0.0.2')},
-        {42: 'l3br-42'},
+        domains,
+        set(),
     )
     if output_format == 'nft':
         controller.output_filter = lambda state: '\n'.join(

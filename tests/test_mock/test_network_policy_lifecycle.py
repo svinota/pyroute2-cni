@@ -138,12 +138,14 @@ def desired():
         'chains': {
             chain: {
                 'policy': 'default/deny-ingress',
+                'direction': 'ingress',
                 'targets': f'{chain}_targets',
                 'allow': (),
                 'tail': 'return',
             }
         },
         'allow_unselected': (),
+        'egress_selected': (),
         'node_sources': ('10.0.0.1', '127.0.0.1', '192.0.2.2'),
     }
 
@@ -388,14 +390,13 @@ def test_warning_only_changes_do_not_reapply(controller, iproute, nft, caplog):
     async def exercise():
         await controller.reconcile()
         policies = controller.networking.list_network_policy_for_all_namespaces
-        policies.return_value['items'][0]['spec']['policyTypes'].append(
-            'Egress'
-        )
+        spec = policies.return_value['items'][0]['spec']
+        spec['ingress'] = [{'ports': [{'port': 'http'}]}]
         await controller.reconcile()
 
     asyncio.run(exercise())
     nft.spawn.assert_awaited_once()
-    assert 'egress is unsupported' in caplog.text
+    assert 'named port http is unsupported' in caplog.text
 
 
 def test_compile_failure_does_not_write_or_apply(
@@ -541,7 +542,7 @@ def test_snapshot_uses_ipblocks_and_ignores_host_network(controller, pool):
         }
     )
 
-    policies, pods, namespaces, allocations, bridges, gateways = (
+    policies, pods, namespaces, allocations, domains, gateways = (
         controller.snapshot()
     )
 
@@ -550,7 +551,9 @@ def test_snapshot_uses_ipblocks_and_ignores_host_network(controller, pool):
     assert 'status' not in pods['pod-1']
     assert set(namespaces) == {'default'}
     assert allocations == {'pod-1': ('node-1', 100, '10.0.0.2')}
-    assert bridges == {100: 'l3br-100'}
+    assert {vrf: domain.bridge_name() for vrf, domain in domains.items()} == {
+        100: 'l3br-100'
+    }
     assert gateways == {'10.0.0.1'}
 
 

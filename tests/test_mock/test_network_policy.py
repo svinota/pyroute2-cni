@@ -6,6 +6,7 @@ from pyroute2_cni.controllers.network_policy_controller import (
     compile_policies,
     matches,
 )
+from pyroute2_cni.crds.vrf_domain import VRFAttachment, VRFDomain
 
 
 @pytest.mark.parametrize(
@@ -64,7 +65,18 @@ def inputs():
             'foreign': ('node-b', 43, '10.0.0.4'),
             'unknown': ('node-a', 42, '10.0.0.5'),
         },
-        'bridges': {42: 'l3br-42', 43: 'l3br-43'},
+        'domains': {
+            vrf: VRFDomain(
+                name=f'vrf-{vrf}',
+                vrf=vrf,
+                table=vrf,
+                prefix='10.0.0.0',
+                prefixlen=16,
+                ipblocklen=24,
+                attachments=[VRFAttachment('l3vni', vrf, 4789)],
+            )
+            for vrf in (42, 43)
+        },
         'node_name': 'node-a',
     }
 
@@ -411,11 +423,21 @@ def test_port_defaults(inputs, policy, ports, expected):
 
 
 def test_egress_only_does_not_isolate_ingress(inputs, policy):
-    policy['spec']['policyTypes'] = ['Egress']
+    spec = policy['spec']
+    spec['policyTypes'] = ['Egress']
+    del spec['ingress']
+    spec['egress'] = []
     state, warnings = compile_policies([policy], **inputs)
-    assert not state['chains']
+    chain = f'np_{policy["metadata"]["uid"]}_egress'
+    assert set(state['chains']) == {chain}
+    assert state['chains'][chain]['direction'] == 'egress'
+    assert state['chains'][chain]['allow'] == ()
+    assert state['egress_selected'] == (
+        ('l3br-42', '10.0.0.2'),
+        ('vrf-42', '10.0.0.2'),
+    )
     assert state['allow_unselected'] == (('l3br-42', '10.0.0.2'),)
-    assert any('egress' in message for message in warnings)
+    assert not warnings
 
 
 def test_selector_namespace_scope_and_label_changes(inputs, policy):
@@ -436,6 +458,6 @@ def test_selector_namespace_scope_and_label_changes(inputs, policy):
 
 
 def test_missing_local_vrf_is_not_treated_as_unmanaged(inputs):
-    del inputs['bridges'][42]
+    del inputs['domains'][42]
     with pytest.raises(KeyError):
         compile_policies([], **inputs)

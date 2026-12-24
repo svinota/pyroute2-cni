@@ -1,23 +1,51 @@
 import asyncio
 import logging
 import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from configparser import ConfigParser
 from functools import partial
 from ipaddress import IPv4Network, collapse_addresses
+from itertools import product
 from pathlib import Path
 from socket import AF_INET
 from tempfile import NamedTemporaryFile
+from typing import Any
 
 from pyroute2 import AsyncIPRoute
 
 from kubernetes import client as k8s_client
+from pyroute2_cni.address_pool import AddressPool
 from pyroute2_cni.controllers.watch_helper import run_watch_loop
-from pyroute2_cni.crds.vrf_domain import parse_vrf_domain
-from pyroute2_cni.network_policy_nft import compile_commands
+from pyroute2_cni.crds.vrf_domain import VRFDomain, parse_vrf_domain
+from pyroute2_cni.network_policy_nft import (
+    AllowRule,
+    CompiledNetworkPolicy,
+    Direction,
+    Endpoint,
+    PolicyChain,
+    compile_commands,
+)
 
 RULES_PATH = Path('/tmp/rules.nft')
 
+# Kubernetes clients return untyped JSON for serialized resources.
+Resource = dict[str, Any]
+Allocation = tuple[str, int, str]  # node name, VRF ID, IPv4 address
+RequiredPod = tuple[str, int, str]  # pod UID, VRF ID, IPv4 address
+PolicyInputs = tuple[
+    list[Resource],
+    dict[str, Resource],
+    dict[str, Resource],
+    dict[str, Allocation],
+    dict[int, VRFDomain],
+    set[str],
+]
+ListResource = Callable[..., Any]
 
-def matches(selector, labels):
+
+def matches(
+    selector: Mapping[str, Any], labels: Mapping[str, str] | None
+) -> bool:
     labels = labels or {}
     for key, value in selector.get('matchLabels', {}).items():
         if labels.get(key) != value:
@@ -41,21 +69,40 @@ def matches(selector, labels):
     return True
 
 
+def _endpoint_pairs(
+    direction: Direction, domain: VRFDomain, address: str
+) -> Iterator[Endpoint]:
+    yield domain.bridge_name(), address
+    # Routed egress can reach forward with the VRF master as iifname.
+    if direction == 'egress':
+        yield domain.vrf_name, address
+
+
 def compile_policies(
-    policies, pods, namespaces, allocations, bridges, node_name
-):
+    policies: Iterable[Resource],
+    pods: Mapping[str, Resource],
+    namespaces: Mapping[str, Resource],
+    allocations: Mapping[str, Allocation],
+    domains: Mapping[int, VRFDomain],
+    node_name: str,
+) -> tuple[CompiledNetworkPolicy, set[str]]:
     # allocations: Pod UID -> (node name, VRF ID, IPv4 address).
-    # Address sets contain (bridge name, IP), without CIDR aggregation.
+    # Address sets contain (interface name, IP), without CIDR aggregation.
     local = {
-        uid: (bridges[vrf], address)
+        uid: (domains[vrf].bridge_name(), address)
         for uid, (node, vrf, address) in allocations.items()
         if node == node_name
     }
-    sets = {'managed': tuple(sorted(local.values()))}
-    cidr_sets = {}
-    chains = {}
-    selected = set()
-    warnings = set()
+    sets: dict[str, Sequence[Endpoint]] = {
+        'managed': tuple(sorted(local.values()))
+    }
+    cidr_sets: dict[str, Sequence[str]] = {}
+    chains: dict[str, PolicyChain] = {}
+    selected: dict[Direction, set[Endpoint]] = {
+        'ingress': set(),
+        'egress': set(),
+    }
+    warnings: set[str] = set()
 
     policies = sorted(
         policies,
@@ -64,7 +111,11 @@ def compile_policies(
             policy['metadata']['name'],
         ),
     )
-    for policy in policies:
+    directions: tuple[tuple[Direction, str], ...] = (
+        ('ingress', 'from'),
+        ('egress', 'to'),
+    )
+    for policy, (direction, peer_key) in product(policies, directions):
         metadata = policy['metadata']
         namespace = metadata['namespace']
         identity = f'{namespace}/{metadata["name"]}'
@@ -74,9 +125,7 @@ def compile_policies(
             types = ['Ingress']
             if spec.get('egress'):
                 types.append('Egress')
-        if 'Egress' in types:
-            warnings.add(f'{identity}: egress is unsupported')
-        if 'Ingress' not in types:
+        if direction.capitalize() not in types:
             continue
 
         targets = {
@@ -87,17 +136,22 @@ def compile_policies(
                 spec.get('podSelector', {}), pod['metadata'].get('labels')
             )
         }
-        selected.update(targets)
-        target_vrfs = {allocations[uid][1] for uid in targets if uid in local}
+        local_targets = targets & local.keys()
+        target_vrfs = {allocations[uid][1] for uid in local_targets}
         chain = f'np_{metadata["uid"]}'
+        if direction == 'egress':
+            chain += '_egress'
         target_set = f'{chain}_targets'
-        sets[target_set] = tuple(
-            sorted(local[uid] for uid in targets if uid in local)
-        )
-        rules = []
+        endpoints: set[Endpoint] = set()
+        for uid in local_targets:
+            _, vrf, address = allocations[uid]
+            endpoints.update(_endpoint_pairs(direction, domains[vrf], address))
+        sets[target_set] = tuple(sorted(endpoints))
+        selected[direction].update(endpoints)
+        rules: list[AllowRule] = []
 
-        for rule_index, rule in enumerate(spec.get('ingress', [])):
-            ports = []
+        for rule_index, rule in enumerate(spec.get(direction, [])):
+            ports: list[tuple[str, int, int]] = []
             for port in rule.get('ports') or [None]:
                 if port is None:
                     ports.extend([('tcp', 0, 65535), ('udp', 0, 65535)])
@@ -123,7 +177,7 @@ def compile_policies(
                     )
                 )
 
-            for peer_index, peer in enumerate(rule.get('from') or [{}]):
+            for peer_index, peer in enumerate(rule.get(peer_key) or [{}]):
                 peer_set = None
                 if 'ipBlock' in peer:
                     try:
@@ -162,7 +216,7 @@ def compile_policies(
                             allowed = remaining
                     except (TypeError, ValueError) as error:
                         warnings.add(
-                            f'{identity}: ingress[{rule_index}].from'
+                            f'{identity}: {direction}[{rule_index}].{peer_key}'
                             f'[{peer_index}]: invalid IPv4 ipBlock: {error}'
                         )
                         continue
@@ -172,7 +226,7 @@ def compile_policies(
                         for fragment in collapse_addresses(allowed)
                     )
                 elif peer:
-                    addresses = set()
+                    addresses: set[Endpoint] = set()
                     for uid, pod in pods.items():
                         allocation = allocations.get(uid)
                         if allocation is None:
@@ -195,7 +249,9 @@ def compile_policies(
                             peer['podSelector'], pod_metadata.get('labels')
                         ):
                             continue
-                        addresses.add((bridges[vrf], address))
+                        addresses.update(
+                            _endpoint_pairs(direction, domains[vrf], address)
+                        )
 
                     peer_set = f'{chain}_r{rule_index}_p{peer_index}'
                     sets[peer_set] = tuple(sorted(addresses))
@@ -205,38 +261,36 @@ def compile_policies(
 
         chains[chain] = {
             'policy': identity,
+            'direction': direction,
             'targets': target_set,
             'allow': tuple(rules),
             'tail': 'return',
         }
-
+    local_pods = {endpoint for uid, endpoint in local.items() if uid in pods}
     return {
         'sets': sets,
         'cidr_sets': cidr_sets,
         'chains': chains,
-        'allow_unselected': tuple(
-            sorted(
-                endpoint
-                for uid, endpoint in local.items()
-                if uid in pods and uid not in selected
-            )
-        ),
+        'allow_unselected': tuple(sorted(local_pods - selected['ingress'])),
+        'egress_selected': tuple(sorted(selected['egress'])),
     }, warnings
 
 
 class NetworkPolicyController:
-    def __init__(self, config, address_pool):
+    def __init__(
+        self, config: ConfigParser, address_pool: AddressPool
+    ) -> None:
         self.node_name = config['network']['node_name']
         self.address_pool = address_pool
         self.core = address_pool.k8s_v1
         self.custom = address_pool.k8s_custom_api
         self.networking = k8s_client.NetworkingV1Api(
-            api_client=self.core.api_client
+            api_client=self.core.api_client  # type: ignore[attr-defined]
         )
         self.lock = asyncio.Lock()
-        self.warnings = set()
+        self.warnings: set[str] = set()
         self.last_applied: str | None = None
-        self.sources = [
+        self.sources: list[tuple[str, ListResource]] = [
             ('pods', self.core.list_pod_for_all_namespaces),
             ('namespaces', self.core.list_namespace),
             (
@@ -263,24 +317,29 @@ class NetworkPolicyController:
             ),
         ]
 
-    def snapshot(self):
-        serialize = self.core.api_client.sanitize_for_serialization
-        pods = serialize(self.core.list_pod_for_all_namespaces())['items']
-        namespaces = serialize(self.core.list_namespace())['items']
-        policies = serialize(
+    def snapshot(self) -> PolicyInputs:
+        client = self.core.api_client  # type: ignore[attr-defined]
+        serialize = client.sanitize_for_serialization
+        pods: list[Resource] = serialize(
+            self.core.list_pod_for_all_namespaces()
+        )['items']
+        namespaces: list[Resource] = serialize(self.core.list_namespace())[
+            'items'
+        ]
+        policies: list[Resource] = serialize(
             self.networking.list_network_policy_for_all_namespaces()
         )['items']
-        domains = self.custom.list_cluster_custom_object(
+        domain_items = self.custom.list_cluster_custom_object(
             'cni.pyroute2.org', 'v1alpha1', 'vrfdomains'
         )['items']
-        bridges = {}
-        gateways = set()
-        for item in domains:
+        domains: dict[int, VRFDomain] = {}
+        gateways: set[str] = set()
+        for item in domain_items:
             domain = parse_vrf_domain(item)
-            bridges[domain.vrf] = domain.bridge_name()
+            domains[domain.vrf] = domain
 
         # Read allocations last; ADD has already committed its IPBlock.
-        allocations = {}
+        allocations: dict[str, Allocation] = {}
         for item in self.address_pool._raw_block_items():
             block = self.address_pool._parse_block(item)
             for address, uid in block.allocations.items():
@@ -301,13 +360,13 @@ class NetworkPolicyController:
             },
             {ns['metadata']['name']: ns for ns in namespaces},
             allocations,
-            bridges,
+            domains,
             gateways,
         )
 
-    async def reconcile(self, required=None):
+    async def reconcile(self, required: RequiredPod | None = None) -> None:
         async with self.lock:
-            policies, pods, namespaces, allocations, bridges, gateways = (
+            policies, pods, namespaces, allocations, domains, gateways = (
                 await asyncio.to_thread(self.snapshot)
             )
             if required is not None:
@@ -328,11 +387,11 @@ class NetworkPolicyController:
                 pods,
                 namespaces,
                 allocations,
-                bridges,
+                domains,
                 self.node_name,
             )
             async with AsyncIPRoute() as ipr:
-                local_addresses = {
+                local_addresses: set[str] = {
                     address.get('address')
                     async for address in await ipr.addr('dump')
                     if address.get('family') == AF_INET
@@ -352,13 +411,13 @@ class NetworkPolicyController:
                 await self.replace_table(batch)
                 self.last_applied = batch
 
-    async def watch(self):
-        queue = asyncio.Queue()
+    async def watch(self) -> None:
+        queue: asyncio.Queue[tuple[str, None] | None] = asyncio.Queue()
         loop = asyncio.get_running_loop()
         stop = threading.Event()
 
-        def worker(name, list_fn):
-            def relist():
+        def worker(name: str, list_fn: ListResource) -> None:
+            def relist() -> str:
                 response = list_fn()
                 if not stop.is_set():
                     loop.call_soon_threadsafe(
@@ -426,7 +485,7 @@ class NetworkPolicyController:
                 )
             )
 
-    async def replace_table(self, batch):
+    async def replace_table(self, batch: str) -> None:
         """Write and apply one nft batch; called under self.lock."""
         temporary = None
         try:
@@ -484,26 +543,26 @@ class NetworkPolicyController:
             )
             raise
 
-        stdout = stdout.decode('utf-8', errors='replace').strip()
-        stderr = stderr.decode('utf-8', errors='replace').strip()
+        stdout_text = stdout.decode('utf-8', errors='replace').strip()
+        stderr_text = stderr.decode('utf-8', errors='replace').strip()
         if process.returncode != 0:
             logging.error(
                 'networkpolicy: nft failed file=%s exit_code=%s '
                 'stdout=%s stderr=%s',
                 RULES_PATH,
                 process.returncode,
-                stdout,
-                stderr,
+                stdout_text,
+                stderr_text,
             )
             raise RuntimeError(
                 f'nft failed exit_code={process.returncode}: '
-                f'{stderr or stdout}'
+                f'{stderr_text or stdout_text}'
             )
         logging.info(
             'networkpolicy: rules applied file=%s exit_code=%s '
             'stdout=%s stderr=%s',
             RULES_PATH,
             process.returncode,
-            stdout,
-            stderr,
+            stdout_text,
+            stderr_text,
         )
