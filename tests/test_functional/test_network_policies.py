@@ -37,7 +37,7 @@ def test_blocked_pod_to_pod(env_pods, direction, label):
             'kind': 'NetworkPolicy',
             'metadata': {'name': f'deny-test-{direction.lower()}'},
             'spec': {
-                'podSelector': {'matchLabels': {'pyroute2.org/policy': label}},
+                'podSelector': {'matchLabels': {'pyroute2.org/kind': label}},
                 'policyTypes': [direction],
                 'ingress': [],
                 'egress': [],

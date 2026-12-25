@@ -7,6 +7,7 @@ from kubernetes import client
 class PodKind(StrEnum):
     PROBE = "probe"
     NGINX = "tcp-server"
+    CONTROL = "control"
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class PodsEnv:
     v1: client.CoreV1Api
     namespace: str
     pods: list[PodInfo]
+    control: list[PodInfo]
 
 
 @dataclass
@@ -50,26 +52,53 @@ def _create_test_namespace(name: str) -> client.V1Namespace:
     )
 
 
-def _create_test_pod(
-    name: str, kind: PodKind
-) -> tuple[client.V1Pod, client.V1ConfigMap | None]:
-    pod_anti_affinity = client.V1PodAntiAffinity(
+def _get_anti_kind(kind: PodKind) -> list[PodKind]:
+    match kind:
+        case PodKind.PROBE:
+            return [PodKind.NGINX]
+        case PodKind.CONTROL:
+            return [PodKind.NGINX]
+        case PodKind.NGINX:
+            return [PodKind.PROBE, PodKind.CONTROL]
+    raise ValueError('wrong pod kind')
+
+
+def _pod_anti_affinity(kind: PodKind) -> client.V1PodAntiAffinity:
+    return client.V1PodAntiAffinity(
         preferred_during_scheduling_ignored_during_execution=[
             client.V1WeightedPodAffinityTerm(
                 weight=100,
                 pod_affinity_term=client.V1PodAffinityTerm(
                     label_selector=client.V1LabelSelector(
-                        match_labels={'app': 'test-pod-create-delete'}
+                        match_labels={'pyroute2.org/kind': anti}
                     ),
                     topology_key='kubernetes.io/hostname',
                 ),
             )
+            for anti in _get_anti_kind(kind)
         ]
     )
+
+
+def _create_test_pod(
+    name: str, kind: PodKind
+) -> tuple[client.V1Pod, client.V1ConfigMap | None]:
     config_map = None
     volumes: list[client.V1Volume] = []
     match kind:
         case PodKind.PROBE:
+            containers = [
+                client.V1Container(
+                    name='sleep',
+                    image='busybox:1.36',
+                    command=[
+                        'sh',
+                        '-c',
+                        'trap : TERM INT; sleep infinity & wait',
+                    ],
+                )
+            ]
+        case PodKind.CONTROL:
             containers = [
                 client.V1Container(
                     name='sleep',
@@ -134,13 +163,15 @@ def _create_test_pod(
             labels={
                 'app': 'test-pod-create-delete',
                 'pyroute2.org/test': 'true',
-                'pyroute2.org/policy': kind,
+                'pyroute2.org/kind': kind,
             },
         ),
         spec=client.V1PodSpec(
             containers=containers,
             volumes=volumes or None,
-            affinity=client.V1Affinity(pod_anti_affinity=pod_anti_affinity),
+            affinity=client.V1Affinity(
+                pod_anti_affinity=_pod_anti_affinity(kind)
+            ),
             restart_policy='Never',
         ),
     )
