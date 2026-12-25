@@ -52,7 +52,7 @@ def _create_test_namespace(name: str) -> client.V1Namespace:
     )
 
 
-def _get_anti_kind(kind: PodKind) -> list[PodKind]:
+def get_anti_kind(kind: PodKind) -> list[PodKind]:
     match kind:
         case PodKind.PROBE:
             return [PodKind.NGINX]
@@ -75,7 +75,7 @@ def _pod_anti_affinity(kind: PodKind) -> client.V1PodAntiAffinity:
                     topology_key='kubernetes.io/hostname',
                 ),
             )
-            for anti in _get_anti_kind(kind)
+            for anti in get_anti_kind(kind)
         ]
     )
 
