@@ -83,10 +83,14 @@ class FRRManager:
         return peer_ips
 
     def vrf_domain_items(self) -> dict[int, VRFDomain]:
+        domains, _ = self.vrf_domain_snapshot()
+        return domains
+
+    def vrf_domain_snapshot(self) -> tuple[dict[int, VRFDomain], str]:
         response = self.vrf_custom_api.list_cluster_custom_object(
             'cni.pyroute2.org', 'v1alpha1', 'vrfdomains'
         )
-        return dict(
+        domains = dict(
             (
                 (x.vrf, x)
                 for x in (
@@ -95,6 +99,8 @@ class FRRManager:
                 )
             )
         )
+        metadata = response.get('metadata') or {}
+        return domains, str(metadata.get('resourceVersion') or '')
 
     def render_config(
         self,

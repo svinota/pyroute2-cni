@@ -362,6 +362,7 @@ def test_watch_preserves_configured_clients(monkeypatch, load_config):
         queue=MagicMock(),
         loop=MagicMock(),
         stop_event=stop,
+        initial_resource_version='1',
         load_config=load_config,
     )
 

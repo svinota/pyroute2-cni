@@ -4,7 +4,11 @@ import threading
 from configparser import ConfigParser
 
 from kubernetes import client as k8s_client
-from pyroute2_cni.controllers.watch_helper import run_watch_loop
+from kubernetes import config as k8s_config
+from pyroute2_cni.controllers.watch_helper import (
+    list_resource_version,
+    run_watch_loop,
+)
 
 
 class NamespaceController:
@@ -23,7 +27,14 @@ class NamespaceController:
         loop: asyncio.AbstractEventLoop,
         stop_event: threading.Event,
     ) -> None:
-        v1 = k8s_client.CoreV1Api()
+        try:
+            k8s_config.load_incluster_config()  # type: ignore[attr-defined]
+            v1 = k8s_client.CoreV1Api()
+            resource_version = list_resource_version(v1.list_namespace())
+        except Exception:
+            logging.exception('error starting namespace watch')
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+            return
 
         def refresh_resource_version() -> str:
             ns_list = v1.list_namespace()
@@ -38,7 +49,9 @@ class NamespaceController:
             queue=queue,
             loop=loop,
             stop_event=stop_event,
+            initial_resource_version=resource_version,
             refresh_resource_version=refresh_resource_version,
+            load_config=False,
         )
 
     def _handle_watch_event(

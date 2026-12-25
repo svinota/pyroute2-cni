@@ -664,7 +664,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
             'host discovery failed after retries'
         ) from last_error
 
-    async def resync(self) -> None:
+    async def resync(self) -> str:
         logging.info('vrf resync: start')
         await self.node_status.publish()
         await self._refresh_node_status(uplink=False)
@@ -713,7 +713,9 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 }
             )
             logging.info('vrf resync: loading VRFDomain list')
-            domains = self.frr_manager.vrf_domain_items()
+            domains, resource_version = self.frr_manager.vrf_domain_snapshot()
+            if not resource_version:
+                raise RuntimeError('VRFDomain list has no resourceVersion')
             default_vrf = int(self.config['default']['vrf'])
             if default_vrf not in domains:
                 self.node_status.set_condition(
@@ -728,7 +730,7 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                     'waiting for CM bootstrap',
                     default_vrf,
                 )
-                return
+                return resource_version
             vrfs = [default_vrf] + [
                 x for x in sorted(domains) if x != default_vrf
             ]
@@ -763,3 +765,4 @@ class VRFController(BaseCRDWatchController[VRFDomain]):
                 await self.node_status.publish()
             raise
         logging.info('vrf resync: complete')
+        return resource_version

@@ -5,7 +5,11 @@ from collections.abc import Callable
 from typing import Any
 
 from kubernetes import client as k8s_client
-from pyroute2_cni.controllers.watch_helper import run_watch_loop
+from kubernetes import config as k8s_config
+from pyroute2_cni.controllers.watch_helper import (
+    list_resource_version,
+    run_watch_loop,
+)
 from pyroute2_cni.managers.frr_manager import FRRManager
 from pyroute2_cni.types import SupportedNodeEndpointTypes
 
@@ -36,12 +40,7 @@ class NodeController:
         loop: asyncio.AbstractEventLoop,
         stop_event: threading.Event,
     ) -> None:
-        v1 = k8s_client.CoreV1Api()
-
-        def refresh_resource_version() -> str:
-            node_list = v1.list_node()
-            rv = getattr(node_list.metadata, 'resource_version', None) or ''
-            logging.info('node watch relisted at rv=%s', rv)
+        def update_addresses(node_list: k8s_client.V1NodeList) -> None:
             addresses = {
                 node.metadata.name: self._node_addresses(node)
                 for node in node_list.items
@@ -54,6 +53,27 @@ class NodeController:
             ):
                 loop.call_soon_threadsafe(self.on_endpoints_change)
             self._addresses = addresses
+
+        try:
+            k8s_config.load_incluster_config()  # type: ignore[attr-defined]
+            v1 = k8s_client.CoreV1Api()
+            node_list = v1.list_node()
+            resource_version = list_resource_version(node_list)
+            update_addresses(node_list)
+        except Exception:
+            logging.exception('error starting node watch')
+            if not stop_event.is_set():
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+            return
+        if stop_event.is_set():
+            return
+        loop.call_soon_threadsafe(queue.put_nowait, ('RESYNC', ('', False)))
+
+        def refresh_resource_version() -> str:
+            node_list = v1.list_node()
+            rv = getattr(node_list.metadata, 'resource_version', None) or ''
+            logging.info('node watch relisted at rv=%s', rv)
+            update_addresses(node_list)
             return rv
 
         run_watch_loop(
@@ -63,7 +83,9 @@ class NodeController:
             queue=queue,
             loop=loop,
             stop_event=stop_event,
+            initial_resource_version=resource_version,
             refresh_resource_version=refresh_resource_version,
+            load_config=False,
         )
 
     def _handle_watch_event(
@@ -113,9 +135,10 @@ class NodeController:
                 event_type, (name, changed) = event
                 if changed and self.on_endpoints_change is not None:
                     self.on_endpoints_change()
-                logging.info(
-                    'Node controller: node=%s event=%s', event_type, name
-                )
+                if event_type != 'RESYNC':
+                    logging.info(
+                        'Node controller: node=%s event=%s', event_type, name
+                    )
                 await self.frr_manager.reload({}, set(), peers_only=True)
         finally:
             stop_event.set()

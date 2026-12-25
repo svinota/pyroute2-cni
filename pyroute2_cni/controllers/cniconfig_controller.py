@@ -3,12 +3,14 @@ import logging
 from base64 import b64encode
 from configparser import ConfigParser
 from secrets import token_bytes
+from typing import Any
 
 from kubernetes.client.exceptions import ApiException
 
 from kubernetes import client as k8s_client
 from pyroute2_cni.config_defaults import DEFAULT_SELECTION_NAME
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
+from pyroute2_cni.controllers.watch_helper import list_resource_version
 from pyroute2_cni.crds.cni_config import (
     CNIConfig,
     default_cni_config,
@@ -70,19 +72,18 @@ class CNIConfigController(BaseCRDWatchController[CNIConfig]):
             ) from None
         logging.info('Created Secret %s/%s', namespace, name)
 
-    async def resync(self) -> None:
+    async def resync(self) -> str:
         logging.info('Running resync')
-        listed = await self.reconcile()
-        created_default = False
+        listed, _ = await self._reconcile()
         if listed == 0:
             logging.info('Create default config')
-            created_default = self.ensure_default_config()
+            self.ensure_default_config()
             logging.info('Done')
 
         self.ensure_default_vrf_domain()
         self.ensure_default_selection()
-        if created_default:
-            await self.reconcile()
+        _, response = await self._reconcile()
+        return list_resource_version(response)
 
     def ensure_default_selection(self) -> None:
         try:
@@ -215,6 +216,10 @@ class CNIConfigController(BaseCRDWatchController[CNIConfig]):
             return False
 
     async def reconcile(self) -> int:
+        listed, _ = await self._reconcile()
+        return listed
+
+    async def _reconcile(self) -> tuple[int, dict[str, Any]]:
         while True:
             try:
                 response = self.custom_api.list_cluster_custom_object(
@@ -256,7 +261,7 @@ class CNIConfigController(BaseCRDWatchController[CNIConfig]):
                         config.name,
                         {'status': {'active': desired_active}},
                     )
-                return listed_count
+                return listed_count, response
             except Exception as e:
                 logging.error('CNIConfig reconcile failed: %s', e)
                 await asyncio.sleep(1)

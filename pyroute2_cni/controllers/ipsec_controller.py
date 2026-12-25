@@ -19,6 +19,7 @@ from vici.exception import (  # type: ignore[import-untyped]
 )
 
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
+from pyroute2_cni.controllers.watch_helper import list_resource_version
 from pyroute2_cni.endpoints import get_endpoints
 from pyroute2_cni.managers.cni_node_status_manager import (
     CNINodeStatusManager,
@@ -96,6 +97,20 @@ class IPSecController(BaseCRDWatchController[str]):
 
     def request_reconcile(self) -> None:
         self._refresh.set()
+
+    async def resync(self) -> str:
+        while True:
+            try:
+                response = self.custom_api.list_cluster_custom_object(
+                    self.group, self.version, self.plural
+                )
+                version = list_resource_version(response)
+            except Exception as error:
+                self.log.warning('IPsec policy LIST failed: %s', error)
+                await asyncio.sleep(self.watch_retry_delay)
+                continue
+            self.request_reconcile()
+            return version
 
     async def ensure(self, name: str) -> None:
         self.request_reconcile()

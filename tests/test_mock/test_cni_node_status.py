@@ -106,6 +106,7 @@ def rig(monkeypatch, tmp_path):
     frr = MagicMock()
     frr.reload = AsyncMock()
     frr.vrf_domain_items.return_value = {}
+    frr.vrf_domain_snapshot.return_value = ({}, '1')
     ipr = MagicMock()
     ipr.ensure = AsyncMock(return_value=[{'index': 101}])
     ipr.route = AsyncMock(return_value=[{'oif': 7, 'prefsrc': '192.0.2.7'}])
@@ -873,7 +874,7 @@ def test_resync_other_domain_failure_does_not_erase_system_vrf_true(
     rig, domain
 ):
     other = replace(domain, name='other', vrf=43, table=1043)
-    rig.frr.vrf_domain_items.return_value = {43: other, 42: domain}
+    rig.frr.vrf_domain_snapshot.return_value = ({43: other, 42: domain}, '1')
     error = RuntimeError('other domain failed')
     rig.firewall.ensure_vrf_firewall.side_effect = [None, error]
     with pytest.raises(RuntimeError) as raised:
@@ -888,7 +889,10 @@ def test_resync_other_domain_failure_does_not_erase_system_vrf_true(
 
 
 def test_resync_invalid_default_network(rig, domain):
-    rig.frr.vrf_domain_items.return_value = {42: replace(domain, prefix=None)}
+    rig.frr.vrf_domain_snapshot.return_value = (
+        {42: replace(domain, prefix=None)},
+        '1',
+    )
     asyncio.run(rig.controller.resync())
     assert condition(rig, 'SystemVRF')['status'] == 'False'
     assert condition(rig, 'SystemVRF')['reason'] == 'InvalidConfiguration'
@@ -972,7 +976,7 @@ def test_startup_failure_diagnostics_preserve_completed_observations(
     elif stage == 'sysctl':
         rig.writer.side_effect = error
     else:
-        rig.frr.vrf_domain_items.side_effect = error
+        rig.frr.vrf_domain_snapshot.side_effect = error
     with pytest.raises(RuntimeError) as raised:
         asyncio.run(rig.controller.resync())
     assert raised.value is error

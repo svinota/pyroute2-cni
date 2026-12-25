@@ -5,10 +5,9 @@ import re
 from configparser import ConfigParser
 from pathlib import Path
 
-from kubernetes.client.exceptions import ApiException
-
 from pyroute2_cni.config_defaults import DEFAULT_SELECTION_NAME
 from pyroute2_cni.controllers.base_crd_controller import BaseCRDWatchController
+from pyroute2_cni.controllers.watch_helper import list_resource_version
 from pyroute2_cni.crds.cni_config import CNIConfig, parse_cni_config
 from pyroute2_cni.crds.cni_config_selection import (
     CNIConfigSelection,
@@ -40,31 +39,21 @@ class CNIConfigSelectionController(BaseCRDWatchController[CNIConfigSelection]):
     ) -> CNIConfigSelection | None:
         return parse_cni_config_selection(obj)
 
-    async def resync(self) -> None:
+    async def resync(self) -> str:
         logging.info('Running resync')
-        try:
-            selection = parse_cni_config_selection(
-                self.custom_api.get_cluster_custom_object(
-                    self.group,
-                    self.version,
-                    self.plural,
-                    DEFAULT_SELECTION_NAME,
-                )
-            )
-            await self.reconcile(selection)
-        except ApiException as e:
-            if e.status != 404:
-                raise
-            logging.error(
-                'CNIConfigSelection/%s is missing', DEFAULT_SELECTION_NAME
-            )
-            logging.error(
-                (
-                    'CM pod must bootstrap CNIConfigSelection/%s; '
-                    'keep last good config'
-                ),
-                DEFAULT_SELECTION_NAME,
-            )
+        response = self.custom_api.list_cluster_custom_object(
+            self.group, self.version, self.plural
+        )
+        version = list_resource_version(response)
+        for item in response['items']:
+            if item.get('metadata', {}).get('name') == DEFAULT_SELECTION_NAME:
+                await self.reconcile(parse_cni_config_selection(item))
+                return version
+        logging.error(
+            'CNIConfigSelection/%s is missing; keep last good config',
+            DEFAULT_SELECTION_NAME,
+        )
+        return version
 
     async def reconcile(self, selection: CNIConfigSelection) -> None:
         attempt = 0

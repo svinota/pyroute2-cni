@@ -2,7 +2,7 @@ import asyncio
 import threading
 from configparser import ConfigParser
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, call
 
 import pytest
 from kubernetes.client.exceptions import ApiException
@@ -111,11 +111,12 @@ def test_reconcile_only_changed_managed_connections(
 
 @pytest.mark.asyncio
 async def test_policy_watch_signals_changes(controller, policies, monkeypatch):
-    policies.return_value = {'items': []}
+    policies.return_value = {'metadata': {'resourceVersion': '1'}, 'items': []}
 
     def watch(**kwargs):
         kwargs['list_fn'](watch=True)
         handle = kwargs['event_handler']
+        assert kwargs['initial_resource_version'] == '1'
         assert kwargs['retry_delay'] == 1.0
         assert handle({'type': 'BOOKMARK'}) is None
         for event, generation in (
@@ -146,10 +147,11 @@ async def test_policy_watch_signals_changes(controller, policies, monkeypatch):
         controller.watch(asyncio.Queue(), asyncio.Event()), 1
     )
 
-    policies.assert_called_once_with(
-        'cni.pyroute2.org', 'v1alpha1', 'ipsecpolicies', watch=True
-    )
-    assert request.call_count == 3
+    assert policies.call_args_list == [
+        call('cni.pyroute2.org', 'v1alpha1', 'ipsecpolicies'),
+        call('cni.pyroute2.org', 'v1alpha1', 'ipsecpolicies', watch=True),
+    ]
+    assert request.call_count == 4
 
 
 @pytest.mark.parametrize('status', [403, 410])
@@ -178,6 +180,7 @@ def test_policy_watch_retries_api_failures(controller, monkeypatch, status):
         queue=Mock(),
         loop=None,
         stop_event=stop,
+        initial_resource_version='1',
         refresh_resource_version=refresh,
         load_config=False,
         retry_delay=controller.watch_retry_delay,

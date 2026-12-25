@@ -5,7 +5,10 @@ from functools import partial
 from typing import Any, Generic, TypeVar
 
 from pyroute2_cni.controllers.errors import is_transient_error
-from pyroute2_cni.controllers.watch_helper import run_watch_loop
+from pyroute2_cni.controllers.watch_helper import (
+    list_resource_version,
+    run_watch_loop,
+)
 from pyroute2_cni.kubernetes import get_custom_objects_api
 
 T = TypeVar('T')
@@ -22,8 +25,22 @@ class BaseCRDWatchController(Generic[T]):
         self.custom_api = get_custom_objects_api()
         self._generation_cache: dict[str, int] = {}
 
-    async def resync(self) -> None:
-        return
+    async def resync(self) -> str:
+        response = self.custom_api.list_cluster_custom_object(
+            self.group, self.version, self.plural
+        )
+        version = list_resource_version(response)
+        for obj in response['items']:
+            item = self._handle_watch_event({'type': 'ADDED', 'object': obj})
+            if item is None:
+                continue
+            event_type, payload = item
+            try:
+                await self.ensure(payload)
+            except Exception as error:
+                if not self._on_reconcile_error(event_type, payload, error):
+                    raise
+        return version
 
     async def ensure(self, name: T) -> None:
         raise NotImplementedError
@@ -42,6 +59,7 @@ class BaseCRDWatchController(Generic[T]):
         queue: asyncio.Queue[tuple[str, T] | None],
         loop: asyncio.AbstractEventLoop,
         stop_event: threading.Event,
+        initial_resource_version: str,
     ) -> None:
         def refresh_resource_version() -> str:
             response = self.custom_api.list_cluster_custom_object(
@@ -64,6 +82,7 @@ class BaseCRDWatchController(Generic[T]):
             queue=queue,
             loop=loop,
             stop_event=stop_event,
+            initial_resource_version=initial_resource_version,
             refresh_resource_version=refresh_resource_version,
             retry_delay=self.watch_retry_delay,
         )
@@ -120,13 +139,13 @@ class BaseCRDWatchController(Generic[T]):
     ) -> None:
         loop = asyncio.get_running_loop()
         stop_event = threading.Event()
+        logging.info('%s watch: starting resync', self.watch_name)
+        resource_version = await self.resync()
         worker = threading.Thread(
             target=self._watch_worker,
-            args=(queue, loop, stop_event),
+            args=(queue, loop, stop_event, resource_version),
             daemon=True,
         )
-        logging.info('%s watch: starting resync', self.watch_name)
-        await self.resync()
         logging.info(
             '%s watch: resync finished, starting worker', self.watch_name
         )

@@ -20,7 +20,7 @@ def run_watch_loop(
     queue: asyncio.Queue[tuple[str, T] | None] | Queue[tuple[str, T] | None],
     loop: asyncio.AbstractEventLoop | None,
     stop_event: threading.Event,
-    initial_resource_version: str = '',
+    initial_resource_version: str,
     refresh_resource_version: Callable[[], str] | None = None,
     load_config: bool = True,
     retry_delay: float = 0.0,
@@ -32,6 +32,9 @@ def run_watch_loop(
             queue.put_nowait(item)
         else:
             loop.call_soon_threadsafe(queue.put_nowait, item)
+
+    if not initial_resource_version:
+        raise ValueError(f'{watch_name} watch requires a LIST resourceVersion')
 
     if load_config:
         try:
@@ -55,12 +58,12 @@ def run_watch_loop(
                     if stop_event.is_set():
                         break
                     item = event_handler(event)
-                    if not item:
-                        continue
-                    event_type, payload = item
                     resource_version = _update_resource_version(
                         resource_version, event.get('object')
                     )
+                    if not item:
+                        continue
+                    event_type, payload = item
                     notify((event_type, payload))
             except ApiException as e:
                 if e.status == 410 or 'Expired' in str(e):
@@ -98,6 +101,13 @@ def run_watch_loop(
     finally:
         watcher.stop()
         notify(None)
+
+
+def list_resource_version(response: Any) -> str:
+    version = _update_resource_version('', response)
+    if not version:
+        raise ValueError('Kubernetes LIST has no resourceVersion')
+    return version
 
 
 def _update_resource_version(current: str, obj: Any) -> str:

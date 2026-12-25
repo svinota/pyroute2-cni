@@ -151,6 +151,10 @@ def test_watch_joins_are_concurrent_and_off_event_loop(monkeypatch, kind):
     if kind == 'crd':
         module = base_crd_controller
         controller = module.BaseCRDWatchController()
+        controller.custom_api.list_cluster_custom_object.return_value = {
+            'metadata': {'resourceVersion': '1'},
+            'items': [],
+        }
     elif kind == 'namespace':
         module = namespace_controller
         controller = module.NamespaceController(config)
@@ -236,6 +240,7 @@ def test_watch_worker_does_not_notify_after_stop(monkeypatch):
         queue=queue,
         loop=loop,
         stop_event=stop,
+        initial_resource_version='1',
         load_config=False,
     )
     loop.call_soon_threadsafe.assert_not_called()
