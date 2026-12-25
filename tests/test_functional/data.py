@@ -1,12 +1,12 @@
 from dataclasses import InitVar, dataclass, field
-from enum import Enum, auto
+from enum import StrEnum
 
 from kubernetes import client
 
 
-class PodKind(Enum):
-    PROBE = auto()
-    NGINX = auto()
+class PodKind(StrEnum):
+    PROBE = "probe"
+    NGINX = "tcp-server"
 
 
 @dataclass(frozen=True)
@@ -16,9 +16,12 @@ class PodInfo:
     ip: str | None = None
     mac: str | None = None
     manifest: client.V1Pod = field(init=False)
+    config_map: client.V1ConfigMap | None = field(init=False)
 
     def __post_init__(self, kind):
-        object.__setattr__(self, 'manifest', _create_test_pod(self.name, kind))
+        manifest, config_map = _create_test_pod(self.name, kind)
+        object.__setattr__(self, 'manifest', manifest)
+        object.__setattr__(self, 'config_map', config_map)
 
 
 @dataclass(frozen=True)
@@ -47,7 +50,9 @@ def _create_test_namespace(name: str) -> client.V1Namespace:
     )
 
 
-def _create_test_pod(name: str, kind: PodKind) -> client.V1Pod:
+def _create_test_pod(
+    name: str, kind: PodKind
+) -> tuple[client.V1Pod, client.V1ConfigMap | None]:
     pod_anti_affinity = client.V1PodAntiAffinity(
         preferred_during_scheduling_ignored_during_execution=[
             client.V1WeightedPodAffinityTerm(
@@ -61,6 +66,8 @@ def _create_test_pod(name: str, kind: PodKind) -> client.V1Pod:
             )
         ]
     )
+    config_map = None
+    volumes: list[client.V1Volume] = []
     match kind:
         case PodKind.PROBE:
             containers = [
@@ -75,23 +82,66 @@ def _create_test_pod(name: str, kind: PodKind) -> client.V1Pod:
                 )
             ]
         case PodKind.NGINX:
+            config_name = f'{name}-nginx'
+            config_map = client.V1ConfigMap(
+                metadata=client.V1ObjectMeta(name=config_name),
+                data={
+                    'default.conf': (
+                        'server {\n'
+                        '    listen 80;\n'
+                        '    location / {\n'
+                        '        root /usr/share/nginx/html;\n'
+                        '    }\n'
+                        '}\n'
+                        '\n'
+                        'server {\n'
+                        '    listen 8080;\n'
+                        '    location / {\n'
+                        '        root /usr/share/nginx/html;\n'
+                        '    }\n'
+                        '}\n'
+                    )
+                },
+            )
+            volumes.append(
+                client.V1Volume(
+                    name='nginx-config',
+                    config_map=client.V1ConfigMapVolumeSource(
+                        name=config_name
+                    ),
+                )
+            )
             containers = [
-                client.V1Container(name='nginx', image='nginx:latest')
+                client.V1Container(
+                    name='nginx',
+                    image='nginx:latest',
+                    volume_mounts=[
+                        client.V1VolumeMount(
+                            name='nginx-config',
+                            mount_path='/etc/nginx/conf.d/default.conf',
+                            sub_path='default.conf',
+                            read_only=True,
+                        )
+                    ],
+                )
             ]
         case _:
             raise ValueError('Unknown pod type')
 
-    return client.V1Pod(
+    manifest = client.V1Pod(
         metadata=client.V1ObjectMeta(
             name=name,
             labels={
                 'app': 'test-pod-create-delete',
                 'pyroute2.org/test': 'true',
+                'pyroute2.org/policy': kind,
             },
         ),
         spec=client.V1PodSpec(
             containers=containers,
+            volumes=volumes or None,
             affinity=client.V1Affinity(pod_anti_affinity=pod_anti_affinity),
             restart_policy='Never',
         ),
     )
+    return manifest, config_map

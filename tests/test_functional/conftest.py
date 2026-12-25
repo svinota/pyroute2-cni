@@ -81,6 +81,10 @@ def env_pods(env_namespace):
     v1, namespace = env_namespace.v1, env_namespace.name
     pod_1 = PodInfo(PodKind.PROBE, unique_name('pod'))
     pod_2 = PodInfo(PodKind.NGINX, unique_name('pod'))
+    if pod_2.config_map is not None:
+        v1.create_namespaced_config_map(
+            namespace=namespace, body=pod_2.config_map
+        )
     try:
         v1.create_namespaced_pod(namespace=namespace, body=pod_1.manifest)
         v1.create_namespaced_pod(namespace=namespace, body=pod_2.manifest)
