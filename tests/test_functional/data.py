@@ -55,7 +55,7 @@ def _create_test_namespace(name: str) -> client.V1Namespace:
 def get_anti_kind(kind: PodKind) -> list[PodKind]:
     match kind:
         case PodKind.PROBE:
-            return [PodKind.NGINX]
+            return [PodKind.NGINX, PodKind.PROBE]
         case PodKind.CONTROL:
             return [PodKind.NGINX]
         case PodKind.NGINX:
