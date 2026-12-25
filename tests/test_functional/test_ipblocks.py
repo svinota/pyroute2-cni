@@ -1,6 +1,6 @@
 from kubernetes import client
 
-from .data import PodInfo
+from .data import PodInfo, PodKind
 from .utils import get_ip, pod_gone, pod_running, unique_name, wait_for
 
 
@@ -10,7 +10,7 @@ def test_ipblock_gateways(env_namespace):
         env_namespace.custom_api,
         env_namespace.name,
     )
-    pods = [PodInfo(unique_name('pod')) for _ in range(30)]
+    pods = [PodInfo(PodKind.PROBE, unique_name('pod')) for _ in range(30)]
 
     for pod in pods:
         v1.create_namespaced_pod(namespace=namespace, body=pod.manifest)

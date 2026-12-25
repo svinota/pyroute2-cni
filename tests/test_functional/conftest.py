@@ -2,7 +2,7 @@ import pytest
 
 from kubernetes import client, config
 
-from .data import NamespaceEnv, PodInfo, PodsEnv
+from .data import NamespaceEnv, PodInfo, PodKind, PodsEnv
 from .utils import (
     get_ip,
     get_mac,
@@ -79,8 +79,8 @@ def env_namespace():
 @pytest.fixture
 def env_pods(env_namespace):
     v1, namespace = env_namespace.v1, env_namespace.name
-    pod_1 = PodInfo(unique_name('pod'))
-    pod_2 = PodInfo(unique_name('pod'))
+    pod_1 = PodInfo(PodKind.PROBE, unique_name('pod'))
+    pod_2 = PodInfo(PodKind.NGINX, unique_name('pod'))
     try:
         v1.create_namespaced_pod(namespace=namespace, body=pod_1.manifest)
         v1.create_namespaced_pod(namespace=namespace, body=pod_2.manifest)

@@ -1,18 +1,24 @@
-import os
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
+from enum import Enum, auto
 
 from kubernetes import client
 
 
+class PodKind(Enum):
+    PROBE = auto()
+    NGINX = auto()
+
+
 @dataclass(frozen=True)
 class PodInfo:
+    kind: InitVar[PodKind]
     name: str
     ip: str | None = None
     mac: str | None = None
     manifest: client.V1Pod = field(init=False)
 
-    def __post_init__(self):
-        object.__setattr__(self, 'manifest', _create_test_pod(self.name))
+    def __post_init__(self, kind):
+        object.__setattr__(self, 'manifest', _create_test_pod(self.name, kind))
 
 
 @dataclass(frozen=True)
@@ -41,7 +47,7 @@ def _create_test_namespace(name: str) -> client.V1Namespace:
     )
 
 
-def _create_test_pod(name: str) -> client.V1Pod:
+def _create_test_pod(name: str, kind: PodKind) -> client.V1Pod:
     pod_anti_affinity = client.V1PodAntiAffinity(
         preferred_during_scheduling_ignored_during_execution=[
             client.V1WeightedPodAffinityTerm(
@@ -55,6 +61,26 @@ def _create_test_pod(name: str) -> client.V1Pod:
             )
         ]
     )
+    match kind:
+        case PodKind.PROBE:
+            containers = [
+                client.V1Container(
+                    name='sleep',
+                    image='busybox:1.36',
+                    command=[
+                        'sh',
+                        '-c',
+                        'trap : TERM INT; sleep infinity & wait',
+                    ],
+                )
+            ]
+        case PodKind.NGINX:
+            containers = [
+                client.V1Container(name='nginx', image='nginx:latest')
+            ]
+        case _:
+            raise ValueError('Unknown pod type')
+
     return client.V1Pod(
         metadata=client.V1ObjectMeta(
             name=name,
@@ -64,19 +90,7 @@ def _create_test_pod(name: str) -> client.V1Pod:
             },
         ),
         spec=client.V1PodSpec(
-            containers=[
-                client.V1Container(
-                    name='sleep',
-                    image=os.environ.get(
-                        'PYROUTE2_CNI_TEST_IMAGE', 'busybox:1.36'
-                    ),
-                    command=[
-                        'sh',
-                        '-c',
-                        'trap : TERM INT; sleep infinity & wait',
-                    ],
-                )
-            ],
+            containers=containers,
             affinity=client.V1Affinity(pod_anti_affinity=pod_anti_affinity),
             restart_policy='Never',
         ),
