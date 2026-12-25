@@ -5,6 +5,10 @@ from kubernetes import client
 from .data import PodKind, get_anti_kind
 from .utils import run_cmd, wait_for
 
+PROBE_PORTS = ('80', '82', '8080', '8082')
+OPEN_PROBE_PORTS = ('8080', '8082')
+BLOCKED_PROBE_PORTS = ('80', '82')
+
 
 def nc(ip, port):
     return ['nc', '-w', '1', '-z', '-v', ip, port]
@@ -14,7 +18,7 @@ def test_open_pod_to_pod(env_pods):
     v1, namespace = env_pods.v1, env_pods.namespace
     src_pod, dst_pod = env_pods.pods
 
-    for port in ('80', '8080'):
+    for port in PROBE_PORTS:
         assert 'open' in run_cmd(
             v1, namespace, src_pod.name, nc(dst_pod.ip, port)
         )
@@ -27,7 +31,7 @@ def test_blocked_all_pod_to_pod(env_pods, direction, label):
     v1, namespace = env_pods.v1, env_pods.namespace
     src_pod, dst_pod = env_pods.pods
     assert dst_pod.ip is not None
-    for port in ('80', '8080'):
+    for port in PROBE_PORTS:
         assert 'open' in run_cmd(
             v1, namespace, src_pod.name, nc(dst_pod.ip, port)
         )
@@ -45,7 +49,7 @@ def test_blocked_all_pod_to_pod(env_pods, direction, label):
             },
         },
     )
-    for port in ('80', '8080'):
+    for port in PROBE_PORTS:
         wait_for(
             lambda: 'open'
             not in run_cmd(v1, namespace, src_pod.name, nc(dst_pod.ip, port)),
@@ -60,7 +64,7 @@ def test_blocked_port_pod_to_pod(env_pods, direction, label):
     v1, namespace = env_pods.v1, env_pods.namespace
     src_pod, dst_pod = env_pods.pods
     assert dst_pod.ip is not None
-    for port in ('80', '8080'):
+    for port in PROBE_PORTS:
         assert 'open' in run_cmd(
             v1, namespace, src_pod.name, nc(dst_pod.ip, port)
         )
@@ -86,17 +90,21 @@ def test_blocked_port_pod_to_pod(env_pods, direction, label):
                             }
                             for anti in get_anti_kind(label)
                         ],
-                        'ports': [{'protocol': 'TCP', 'port': 8080}],
+                        'ports': [
+                            {'protocol': 'TCP', 'port': 8000, 'endPort': 8100}
+                        ],
                     }
                 ],
             },
         },
     )
-    assert 'open' in run_cmd(
-        v1, namespace, src_pod.name, nc(dst_pod.ip, '8080')
-    )
-    wait_for(
-        lambda: 'open'
-        not in run_cmd(v1, namespace, src_pod.name, nc(dst_pod.ip, '80')),
-        timeout=60,
-    )
+    for port in OPEN_PROBE_PORTS:
+        assert 'open' in run_cmd(
+            v1, namespace, src_pod.name, nc(dst_pod.ip, port)
+        )
+    for port in BLOCKED_PROBE_PORTS:
+        wait_for(
+            lambda: 'open'
+            not in run_cmd(v1, namespace, src_pod.name, nc(dst_pod.ip, port)),
+            timeout=60,
+        )
